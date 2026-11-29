@@ -80,14 +80,14 @@ async function openVmixFromMenu() {
   try { await vmixController.openStudio(); }
   catch (error) {
     if(!client || client.isDestroyed())return;
-    const hint = error.message === 'VMIX_SLOTS' ? {
-      ru:'Создайте постоянные слоты в разделе «Слоты кастеров».',
-      en:'Create permanent slots in Caster slots.', 'zh-CN':'请在播出者槽位中创建固定槽位。',
-    } : {
-      ru:'Откройте комнату студии с правами управления слотами на сервере с поддержкой слотов кастеров.',
-      en:'Open the studio room with permission to manage caster slots on a compatible server.',
-      'zh-CN':'请在支持播出者槽位的服务器上打开有管理权限的演播室房间。',
+    const hints = {
+      VMIX_STUDIO:{ru:'Войдите как студия и откройте комнату.',en:'Sign in as studio and open a room.','zh-CN':'请以演播室身份登录并打开房间。'},
+      VMIX_SLOTS:{ru:'Создайте постоянные слоты в разделе «Слоты кастеров».',en:'Create permanent slots in Caster slots.','zh-CN':'请在播出者槽位中创建固定槽位。'},
+      VMIX_ACCESS:{ru:'Сервер отказал в доступе к слотам этой комнаты. Проверьте вход в студию или права модератора.',en:'The server denied access to caster slots in this room. Check your studio sign-in or moderator permissions.','zh-CN':'服务器拒绝访问此房间的播出者槽位。请检查演播室登录状态或主持人权限。'},
+      VMIX_BUSY:{ru:'Сначала остановите выходы предыдущей комнаты.',en:'Stop the outputs for the previous room first.','zh-CN':'请先停止上一房间的输出。'},
+      VMIX_SERVER:{ru:'Не удалось получить список слотов от сервера.',en:'Could not load caster slots from the server.','zh-CN':'无法从服务器加载播出者槽位。'},
     };
+    const hint = hints[error.message] || hints.VMIX_SERVER;
     await dialog.showMessageBox(client,{type:'info',message:title,detail:hint[settings.locale]});
   }
 }

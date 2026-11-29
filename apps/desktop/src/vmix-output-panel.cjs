@@ -107,15 +107,17 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
     if (disposed || client.isDestroyed()) throw new Error('VMIX_STUDIO');
     const contents = client.webContents;
     const studio = new URL(contents.getURL());
-    const room = studio.searchParams.get('room');
-    if (!trustedOrigins.has(studio.origin) || !/^\/studio\/?$/u.test(studio.pathname) || !room) throw new Error('VMIX_STUDIO');
+    const isLobbyStudio = studio.pathname === '/' && studio.searchParams.get('mode') === 'studio';
+    const room = isLobbyStudio ? studio.searchParams.get('name') :
+      /^\/studio\/?$/u.test(studio.pathname) ? studio.searchParams.get('room') : null;
+    if (!trustedOrigins.has(studio.origin) || !room) throw new Error('VMIX_STUDIO');
     const query = new URLSearchParams({ studioId: studio.searchParams.get('studioId') || 'studio-default', room });
     const endpoint = new URL('/api/caster-slots?' + query, studio.origin);
     const response = await contents.session.fetch(endpoint.href, {
       credentials: 'include', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(7000),
     });
-    if (response.status === 404) throw new Error('VMIX_SERVER');
-    if (!response.ok) throw new Error('VMIX_ACCESS');
+    if (response.status === 401 || response.status === 403) throw new Error('VMIX_ACCESS');
+    if (!response.ok) throw new Error('VMIX_SERVER');
     const { slots, queue } = await response.json();
     if (disposed || client.isDestroyed() || contents.getURL() !== studio.href) throw new Error('VMIX_STUDIO');
     if (!Array.isArray(slots) || !Array.isArray(queue)) throw new Error('VMIX_SERVER');

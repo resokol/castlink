@@ -8,12 +8,17 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createVmixOutputPanel } = require('../src/vmix-output-panel.cjs');
 
-test('closing and reopening the panel keeps the running slot and refuses a new scope', async t => {
+const studioEntries = [
+  ['/studio?studioId=studio-default&room=On+air', 'On air'],
+  ['/?name=' + encodeURIComponent('Эфир А + B') + '&mode=studio&studioId=studio-default', 'Эфир А + B'],
+];
+
+for (const [studioPath, room] of studioEntries) test('opens the studio route ' + studioPath.split('?')[0] + ' and keeps running slots on reopen', async t => {
   const origin = 'https://studio.example';
   const slots = id => [{ id, name: 'Caster 1', cameraPath: `/output/slot/${id}#access=camera`,
     screenPath: `/output/slot/${id}?source=screen#access=screen` }];
   const mainFrame = { url: `${origin}/studio` };
-  let studioUrl = origin + '/studio?studioId=studio-default&room=On+air';
+  let studioUrl = origin + studioPath;
   let requested;
   const webContents = {
     mainFrame, getURL: () => studioUrl,
@@ -56,9 +61,11 @@ test('closing and reopening the panel keeps the running slot and refuses a new s
   assert.throws(() => invoke('open', localEvent, slots('slot-a')), /Denied/);
   await controller.openStudio();
   assert.equal(requested.url.pathname, '/api/caster-slots');
-  assert.equal(requested.url.searchParams.get('room'), 'On air');
+  assert.equal(requested.url.searchParams.get('room'), room);
   assert.equal(requested.options.credentials, 'include');
   assert.equal(requested.options.redirect, 'error');
+  studioUrl = origin + '/?mode=guest&name=On+air';
+  await assert.rejects(controller.openStudio(), /VMIX_STUDIO/);
   studioUrl = 'https://outside.example/studio?room=On+air';
   await assert.rejects(controller.openStudio(), /VMIX_STUDIO/);
   const config = { mode: 'ndi', slots: [{ id: 'slot-a', source: 'camera' }], passphrase: 'do-not-store' };
