@@ -20,6 +20,11 @@
           <div class="toolbar"><h2 id="outputs-title" data-copy="outputs">Выходы для vMix</h2><div class="actions"><label for="protocol" class="muted" data-copy="protocol">Протокол</label><select id="protocol"><option value="ndi">NDI</option><option value="omt">OMT</option><option value="srt" selected>SRT</option></select><button id="toggle" type="submit" class="primary" disabled data-copy="start">Запустить выходы</button></div></div>
           <p id="receiver-help" class="muted"></p>
           <fieldset id="configuration" disabled>
+            <div id="ndi-settings" class="ndi-settings" hidden>
+              <label><span data-copy="ndiInterface">Сетевой интерфейс NDI</span><select id="ndi-interface" aria-describedby="ndi-interface-help"></select></label>
+              <button id="refresh-interfaces" type="button" data-copy="refreshInterfaces">Обновить интерфейсы</button>
+              <p id="ndi-interface-help" class="muted" data-copy="ndiInterfaceHelp">Выберите IP-адрес CastLink в сети, к которой подключён vMix.</p>
+            </div>
             <div id="srt-settings" class="srt-settings">
               <div class="fields">
                 <label><span data-copy="senderMode">Режим CastLink</span><select id="srt-mode"><option value="listener">Listener</option><option value="caller">Caller</option><option value="rendezvous">Rendezvous</option></select></label>

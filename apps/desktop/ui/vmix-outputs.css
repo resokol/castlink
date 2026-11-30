@@ -4,3 +4,6 @@
 @media(max-width:740px){.toolbar{align-items:flex-start;flex-direction:column}.columns{display:none}.slot-row{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:12px}.slot-identity{grid-row:1}.receiver-field{grid-column:2;grid-row:1 / span 2}.source-field{grid-row:2}.mobile-label{display:block}.location{display:none}}
 @media(max-width:420px){.window-header{padding:12px}.brand{gap:6px}.tools{gap:4px}.tools select{max-width:90px}main{padding:16px 12px}.page-title{align-items:flex-start;gap:8px}h1{font-size:21px}.settings,.slot-row{padding:12px}.fields{grid-template-columns:1fr 1fr}.address-field{grid-column:1 / -1;grid-row:2}.actions{gap:6px}.actions button{min-width:0}.slot-row{column-gap:10px}.endpoint-fields{flex-direction:column;gap:6px}.endpoint-fields label{flex:auto}.runtime-row{align-items:flex-start;flex-direction:column}}
 @media(pointer:coarse){button,input,select{min-height:44px;font-size:16px}.slot-identity input{margin-top:8px}}
+.ndi-settings{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:6px 12px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
+.ndi-settings label{display:grid;gap:4px}.ndi-settings p{grid-column:1 / -1}
+@media(max-width:420px){.ndi-settings{grid-template-columns:minmax(0,1fr)}.ndi-settings button{justify-self:start}}

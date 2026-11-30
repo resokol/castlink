@@ -30,8 +30,9 @@ test('vMix panel uses real slots, safe receiver metadata, native IPC and stable 
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
       window.__calls = [];
+      window.__ndiInterfaces = [{name:'Wi-Fi',address:'192.168.1.7'},{name:'VPN',address:'10.8.0.2'}];
       window.castlinkVmix = {
-        initial:async () => ({locale:'en',slots:Array.from({length:5}, (_,i) => ({id:'slot-'+i,name:'Caster '+(i+1),nativeName:'CastLink-native-'+i})),assignments:{'slot-0':'Caster name 0','slot-1':'Caster name 1'},paths:{srt:'C:\\tools\\ffmpeg.exe'},running:false,statuses:{}}),
+        initial:async () => ({locale:'en',slots:Array.from({length:5}, (_,i) => ({id:'slot-'+i,name:'Caster '+(i+1),nativeName:'CastLink-native-'+i})),assignments:{'slot-0':'Caster name 0','slot-1':'Caster name 1'},paths:{srt:'C:\\tools\\ffmpeg.exe'},ndiInterfaces:window.__ndiInterfaces,running:false,statuses:{}}),
         pick:async mode => { window.__calls.push({pick:mode}); return 'C:\\runtime\\'+mode+(mode==='relay'?'.exe':'.dll'); },
         start:async config => { window.__calls.push({start:config}); return window.__startFailure ? {ok:false,error:'secret-do-not-echo'} : {ok:true}; },
         stop:async () => { window.__calls.push({stop:true}); },
@@ -93,6 +94,19 @@ test('vMix panel uses real slots, safe receiver metadata, native IPC and stable 
     await page.locator('#protocol').selectOption('ndi');
     assert.equal(await page.locator('#runtime-path').innerText(),'Automatic discovery');
     assert.equal(await page.locator('.receiver-name').first().innerText(),'CastLink-native-0');
+    const selector = page.getByLabel('NDI network interface');
+    assert.deepEqual(await selector.locator('option').allTextContents(), ['Automatic (NDI settings)', 'Wi-Fi (192.168.1.7)', 'VPN (10.8.0.2)']);
+    await selector.selectOption('192.168.1.7');
+    await page.locator('#toggle').click();
+    assert.equal(await page.evaluate(() => __calls.at(-1).start.ndiAddress), '192.168.1.7');
+    await page.evaluate(() => {window.__ndiInterfaces = [{name:'Wi-Fi',address:'192.168.1.30'}];});
+    await page.getByRole('button',{name:'Refresh interfaces'}).click();
+    assert.equal(await selector.inputValue(), '192.168.1.7');
+    const beforeUnavailable = await page.evaluate(() => __calls.length);
+    await page.locator('#toggle').click();
+    assert.match(await page.locator('#error').innerText(), /Selected NDI interface is unavailable/);
+    assert.equal(await page.evaluate(() => __calls.length), beforeUnavailable);
+    await selector.selectOption('192.168.1.30');
     for (const locale of ['ru','en','zh-CN']) {
       await page.locator('#locale').selectOption(locale);
       assert.equal(await page.locator('html').getAttribute('lang'),locale);

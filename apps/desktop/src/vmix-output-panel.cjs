@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildVmixSlotJobs, nativeSlotName } = require('./vmix-output-jobs.cjs');
+const { listNdiInterfaces, createNdiWorkerEnvironment } = require('./vmix-ndi-network.cjs');
 const { parseSlotLink } = require('./vmix-slot-tracks.cjs');
 const { isClientEvent } = require('./ipc-policy.cjs');
 
@@ -23,7 +24,7 @@ function validateSlots(input, origin) {
 }
 
 function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess, dialog, preferences, ui,
-  isLocal, protectLocal, resourcesPath, trustedOrigins, getLocale, profile }) {
+  isLocal, protectLocal, resourcesPath, trustedOrigins, getLocale, profile, getNdiInterfaces = listNdiInterfaces }) {
   const handlers = [];
   const workers = new Map();
   let localSettings = {};
@@ -127,7 +128,7 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
   }
   register('castlink:vmix-initial', event => {
     fromPanel(event);
-    return { ...status(), locale: getLocale(), paths: { ...paths }, config: savedConfig,
+    return { ...status(), locale: getLocale(), paths: { ...paths }, config: savedConfig, ndiInterfaces: getNdiInterfaces(),
       slots: descriptors.map(({ id, name, assignment }) => ({ id, name, assignment, nativeName: nativeSlotName(id) })) };
   });
   register('castlink:vmix-pick', async (event, mode) => {
@@ -149,7 +150,11 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
     try {
       const jobs = buildVmixSlotJobs({ config, descriptors, origin, paths });
       const [{ mode, fps, bitrateKbps, config: srt }] = jobs;
-      savedConfig = { mode, fps, bitrateKbps, slots: config.slots.map(({ id, source, port }) => ({ id, source, port })),
+      const ndiAddress = mode === 'ndi' ? config.ndiAddress ?? '' : savedConfig?.ndiAddress;
+      if (mode === 'ndi' && ndiAddress !== '' && !getNdiInterfaces().some(({ address }) => address === ndiAddress)) {
+        return { ok: false, error: 'VMIX_NDI_INTERFACE' };
+      }
+      savedConfig = { mode, fps, bitrateKbps, ndiAddress, slots: config.slots.map(({ id, source, port }) => ({ id, source, port })),
         srt: srt && { mode: srt.mode, address: srt.address, localAddress: srt.localAddress, latencyMs: srt.latencyMs,
           keyLength: srt.keyLength, encrypted: Boolean(srt.passphrase) } };
       localSettings = { origin, config: savedConfig };
@@ -159,7 +164,17 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
       statuses = {};
       const readiness = [];
       for (const job of jobs) {
-        const worker = utilityProcess.fork(path.join(__dirname, 'vmix-output-worker.cjs'), [], { stdio: 'ignore', serviceName: 'CastLink vMix output' });
+        const network = mode === 'ndi' && ndiAddress
+          ? createNdiWorkerEnvironment(ndiAddress, { temporaryDirectory: profile ? path.dirname(profile) : undefined })
+          : undefined;
+        let worker;
+        try {
+          worker = utilityProcess.fork(path.join(__dirname, 'vmix-output-worker.cjs'), [], {
+            stdio: 'ignore', serviceName: 'CastLink vMix output', ...(network && { env: network.env }),
+          });
+        } finally {
+          if (!worker) network?.dispose();
+        }
         workers.set(job.id, worker);
         statuses[job.id] = 'connecting';
         const ready = Promise.withResolvers();
@@ -181,6 +196,7 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
           emit();
         });
         worker.once('exit', () => {
+          network?.dispose();
           finishStartup('VMIX_START');
           if (workers.get(job.id) !== worker) return;
           workers.delete(job.id);
