@@ -16,6 +16,7 @@
   };
   const $ = id => document.getElementById(id);
   const api = window.castlinkVmix;
+  const protocol = () => $('protocol').querySelector('input:checked').value;
   const rows = new Map();
   const roles = {listener:'Caller', caller:'Listener', rendezvous:'Rendezvous'};
   const stateKeys = {waiting:'waiting', connecting:'connecting', source:'sourceAvailable', unavailable:'unavailable', revoked:'revoked', restarting:'restarting', error:'outputError'};
@@ -105,7 +106,7 @@
     select.value = selected;
   }
   function render() {
-    const mode = $('protocol').value, isSrt = mode === 'srt', locked = running || busy || !ready;
+    const mode = protocol(), isSrt = mode === 'srt', locked = running || busy || !ready;
     document.documentElement.lang = locale;
     $('locale').value = locale;
     document.querySelectorAll('[data-copy]').forEach(node => { node.textContent = t(node.dataset.copy); });
@@ -165,7 +166,7 @@
     showError(errorKey);
   }
   function configFromForm() {
-    return {mode:$('protocol').value, ndiAddress:$('ndi-interface').value, fps:Number($('fps').value), bitrateKbps:Number($('bitrate').value), srt:{mode:$('srt-mode').value, address:$('address').value.trim(), localAddress:$('local-address').value.trim(), latencyMs:Number($('latency').value), passphrase:$('passphrase').value, keyLength:Number($('key-length').value)}, slots:[...rows.values()].filter(row => row.enabled.checked).map(row => ({id:row.slot.id, source:row.source.value, port:Number(row.port.input.value), streamId:row.stream.input.value}))};
+    return {mode:protocol(), ndiAddress:$('ndi-interface').value, fps:Number($('fps').value), bitrateKbps:Number($('bitrate').value), srt:{mode:$('srt-mode').value, address:$('address').value.trim(), localAddress:$('local-address').value.trim(), latencyMs:Number($('latency').value), passphrase:$('passphrase').value, keyLength:Number($('key-length').value)}, slots:[...rows.values()].filter(row => row.enabled.checked).map(row => ({id:row.slot.id, source:row.source.value, port:Number(row.port.input.value), streamId:row.stream.input.value}))};
   }
   function validation(config) {
     if (!config.slots.length || config.slots.length > 4) return 'slotsError';
@@ -184,7 +185,7 @@
   }
   function applyConfig(config) {
     if (!config) return;
-    if (['srt','ndi','omt'].includes(config.mode)) $('protocol').value = config.mode;
+    if (['srt','ndi','omt'].includes(config.mode)) $('protocol-' + config.mode).checked = true;
     const srt = config.srt || {};
     if (['caller','listener','rendezvous'].includes(srt.mode)) $('srt-mode').value = srt.mode;
     for (const [id, key] of [['address','address'],['local-address','localAddress'],['latency','latencyMs'],['passphrase','passphrase'],['key-length','keyLength']]) if (srt[key] !== undefined) $(id).value = srt[key];
@@ -227,7 +228,7 @@
     catch { showError('pickError'); }
     finally { busy = false; render(); }
   }
-  $('pick-runtime').addEventListener('click', () => pick($('protocol').value));
+  $('pick-runtime').addEventListener('click', () => pick(protocol()));
   $('pick-relay').addEventListener('click', () => pick('relay'));
   $('outputs').addEventListener('submit', async event => {
     event.preventDefault();

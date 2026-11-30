@@ -15,9 +15,15 @@
   <main>
     <div class="page-title"><h1 data-copy="title">Слоты кастеров</h1><span id="count" class="muted"></span></div>
     <form id="outputs" novalidate>
+      <fieldset id="protocol" class="protocol-panel" disabled>
+        <legend class="sr-only" data-copy="protocol">Протокол</legend>
+        <label><input type="radio" name="protocol" id="protocol-ndi" value="ndi"><span>NDI</span></label>
+        <label><input type="radio" name="protocol" id="protocol-srt" value="srt" checked><span>SRT</span></label>
+        <label><input type="radio" name="protocol" id="protocol-omt" value="omt"><span>OMT</span></label>
+      </fieldset>
       <section class="panel" aria-labelledby="outputs-title">
         <div class="settings">
-          <div class="toolbar"><h2 id="outputs-title" data-copy="outputs">Выходы для vMix</h2><div class="actions"><label for="protocol" class="muted" data-copy="protocol">Протокол</label><select id="protocol"><option value="ndi">NDI</option><option value="omt">OMT</option><option value="srt" selected>SRT</option></select><button id="toggle" type="submit" class="primary" disabled data-copy="start">Запустить выходы</button></div></div>
+          <div class="toolbar"><h2 id="outputs-title" data-copy="outputs">Выходы для vMix</h2><div class="actions"><button id="toggle" type="submit" class="primary" disabled data-copy="start">Запустить выходы</button></div></div>
           <p id="receiver-help" class="muted"></p>
           <fieldset id="configuration" disabled>
             <div id="ndi-settings" class="ndi-settings" hidden>

@@ -41,6 +41,12 @@ test('vMix panel uses real slots, safe receiver metadata, native IPC and stable 
     });
     await page.goto('http://127.0.0.1:19876/ui/vmix-outputs.html');
     await page.waitForFunction(() => typeof window.__status === 'function');
+    const protocols = page.getByRole('group', { name: 'Protocol', exact: true });
+    const protocol = name => protocols.getByRole('radio', { name, exact: true });
+    assert.equal(await protocol('SRT').isChecked(), true);
+    const sidebar = await protocols.boundingBox();
+    const outputs = await page.getByRole('heading', { name: 'Outputs for vMix' }).boundingBox();
+    assert.ok(sidebar.x + sidebar.width <= outputs.x, 'protocols are in a left panel');
     assert.equal(await page.locator('.slot-row').count(),5);
     assert.equal(await page.locator('.slot-identity input:checked').count(),3,'the default group includes an empty third slot');
     assert.equal(await page.locator('#receiver-help').innerText(),'In vMix, open Add Input → Stream / SRT and select SRT (Caller).');
@@ -55,7 +61,7 @@ test('vMix panel uses real slots, safe receiver metadata, native IPC and stable 
     assert.equal(config.srt.passphrase,'private-password');
     assert.equal(config.slots[0].streamId,'private-stream-id');
     assert.equal(config.fps,30);
-    assert.equal(await page.locator('#protocol').isDisabled(),true);
+    assert.equal(await protocol('NDI').isDisabled(),true);
     await page.evaluate(() => {window.__sourceNode=document.querySelector('.source-field select'); __sourceNode.focus(); __status({running:true,statuses:{'slot-0':'source','slot-1':{state:'revoked'}},assignments:{'slot-0':'Replacement caster','slot-1':null}});});
     assert.equal(await page.locator('.status').first().innerText(),'Source available');
     assert.equal(await page.locator('.assignment').first().innerText(),'Replacement caster');
@@ -82,7 +88,7 @@ test('vMix panel uses real slots, safe receiver metadata, native IPC and stable 
     await page.locator('#toggle').click();
     assert.match(await page.locator('#error').innerText(),/distinct whole UDP ports/);
     assert.equal(await page.evaluate(() => __calls.length),callsBefore);
-    await page.locator('#protocol').selectOption('omt');
+    await protocol('OMT').check();
     await page.locator('#toggle').click();
     assert.match(await page.locator('#error').innerText(),/Choose a component file/);
     await page.locator('#pick-runtime').click();
@@ -91,7 +97,8 @@ test('vMix panel uses real slots, safe receiver metadata, native IPC and stable 
     await page.locator('#toggle').click();
     assert.match(await page.locator('#error').innerText(),/Could not start outputs/);
     assert.doesNotMatch(await page.locator('body').innerText(),/secret-do-not-echo/);
-    await page.locator('#protocol').selectOption('ndi');
+    await protocol('NDI').check();
+    assert.equal(await protocol('NDI').isChecked(), true);
     assert.equal(await page.locator('#runtime-path').innerText(),'Automatic discovery');
     assert.equal(await page.locator('.receiver-name').first().innerText(),'CastLink-native-0');
     const selector = page.getByLabel('NDI network interface');
@@ -110,7 +117,7 @@ test('vMix panel uses real slots, safe receiver metadata, native IPC and stable 
     for (const locale of ['ru','en','zh-CN']) {
       await page.locator('#locale').selectOption(locale);
       assert.equal(await page.locator('html').getAttribute('lang'),locale);
-      for (const width of [320,768,1024,1440]) {
+      for (const width of [320,768,848,849,1024,1440]) {
         await page.setViewportSize({width,height:900});
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth<=innerWidth),true,locale+' has no horizontal overflow at '+width);
       }
@@ -119,7 +126,9 @@ test('vMix panel uses real slots, safe receiver metadata, native IPC and stable 
     assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
     await page.locator('#locale').selectOption('en');
     await page.setViewportSize({width:1000,height:900});
-    await page.locator('#protocol').selectOption('srt');
+    await protocol('NDI').focus();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await protocol('SRT').isChecked(), true);
     await page.locator('#srt-mode').selectOption('listener');
     await page.locator('.port-field input').nth(1).fill('9002');
     if (process.env.CASTLINK_QA_SCREENSHOT_DIR) {

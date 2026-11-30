@@ -13,7 +13,7 @@ function stagePackage(root,destination,sourceCommit,{vmixOutputs=false,vmixPilot
     if(!isPackageFile(relative)||!fs.lstatSync(source).isFile())continue;
     fs.mkdirSync(path.dirname(path.join(destination,relative)),{recursive:true});fs.copyFileSync(source,path.join(destination,relative));
   }
-  const version=vmixPilotBuild?product.version+'-vmix.2':product.version;
+  const version=vmixPilotBuild?product.version+'-vmix.3':product.version;
   fs.writeFileSync(path.join(destination,'package.json'),JSON.stringify({name:manifest.name,version,main:manifest.main,author:'CastLink',description:'CastLink Windows Client',license:'MIT'},null,2));
   for(const file of ['LICENSE','THIRD_PARTY_NOTICES'])fs.copyFileSync(path.join(root,file),path.join(destination,file));
   const info={...product,electron:manifest.devDependencies.electron,systemAudio:false,presentationAudio:'powerpoint-process-only',floatingSlideControls:true,powerPointBridge:4,browserControl:true,remotePcCapture:1,remotePcInput:1,remoteControlBridge:1,remoteControlInputPolicy:2,...(vmixOutputs?{vmixOutputs:1}:{}),serverSetup:true,updateChecks:true,manualUpdate:true,autoUpdate:false,signed:false};

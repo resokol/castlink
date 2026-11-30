@@ -7,3 +7,14 @@
 .ndi-settings{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:6px 12px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
 .ndi-settings label{display:grid;gap:4px}.ndi-settings p{grid-column:1 / -1}
 @media(max-width:420px){.ndi-settings{grid-template-columns:minmax(0,1fr)}.ndi-settings button{justify-self:start}}
+#outputs{display:grid;grid-template-columns:132px minmax(0,1fr);align-items:start;gap:16px}
+.protocol-panel{display:grid;gap:4px;padding:8px;background:var(--panel);border:1px solid var(--border);border-radius:12px}
+.protocol-panel label{display:flex;align-items:center;gap:8px;min-height:40px;padding:8px;border:1px solid transparent;border-radius:8px;cursor:pointer}
+.protocol-panel label:hover{background:var(--secondary)}
+.protocol-panel label:has(input:checked){background:var(--secondary);border-color:var(--field)}
+.protocol-panel label:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.protocol-panel input{width:16px;height:16px;min-height:0;flex:none;margin:0;padding:0;accent-color:var(--accent);outline:none}
+.protocol-panel span{color:var(--text);font-weight:650}
+.protocol-panel label:has(input:checked) span{color:var(--accent)}
+.protocol-panel:disabled label{cursor:default}
+@media(max-width:848px){#outputs{grid-template-columns:minmax(0,1fr);gap:12px}.protocol-panel{grid-template-columns:repeat(3,minmax(0,1fr))}.protocol-panel label{justify-content:center}}
