@@ -12,3 +12,5 @@ allowBuilds:
   cpu-features: true
   ssh2: true
   electron-winstaller: true
+  # The client ships the pinned platform binary from @koromix/koffi-*.
+  koffi: false

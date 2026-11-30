@@ -6,7 +6,7 @@
 
 Прямые импорты извлечены статически. Динамические загрузки с вычисляемым именем, HTTP, LiveKit events и SQL-связи не выводятся автоматически и разобраны в главе 03. Экспорт — доступный другим модулям символ, а не обязательно публичный HTTP API. Наличие теста в каталоге не означает, что он запускался.
 
-Всего файлов в Git index: **2098**. Каждый файл ниже имеет отдельную запись.
+Всего файлов в Git index: **2128**. Каждый файл ниже имеет отдельную запись.
 
 ## Корень · 18 файлов
 
@@ -230,7 +230,7 @@ GitHub Actions: Private Windows primary kernel compile (NO EXECUTION). Выпо�
 
 Настройки редактора и задач разработчика; не production service.
 
-## apps · 441 файлов
+## apps · 470 файлов
 
 ### apps/cli/.gitignore
 
@@ -3148,7 +3148,7 @@ CastLink Client для Windows
 
 Читает/импортирует: [`apps/desktop/src/server-policy.cjs`](../../apps/desktop/src/server-policy.cjs).
 
-Используют: [`apps/desktop/src/main.cjs`](../../apps/desktop/src/main.cjs), [`apps/desktop/src/remote-pc-desktop.cjs`](../../apps/desktop/src/remote-pc-desktop.cjs), [`apps/desktop/src/slide-panel.cjs`](../../apps/desktop/src/slide-panel.cjs), [`apps/desktop/src/stop-panel.cjs`](../../apps/desktop/src/stop-panel.cjs), [`apps/desktop/tests/ipc-policy.test.cjs`](../../apps/desktop/tests/ipc-policy.test.cjs).
+Используют: [`apps/desktop/src/main.cjs`](../../apps/desktop/src/main.cjs), [`apps/desktop/src/remote-pc-desktop.cjs`](../../apps/desktop/src/remote-pc-desktop.cjs), [`apps/desktop/src/slide-panel.cjs`](../../apps/desktop/src/slide-panel.cjs), [`apps/desktop/src/stop-panel.cjs`](../../apps/desktop/src/stop-panel.cjs), [`apps/desktop/src/vmix-output-panel.cjs`](../../apps/desktop/src/vmix-output-panel.cjs), [`apps/desktop/tests/ipc-policy.test.cjs`](../../apps/desktop/tests/ipc-policy.test.cjs).
 
 ### apps/desktop/src/main.cjs
 
@@ -3156,7 +3156,7 @@ CastLink Client для Windows
 
 Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
 
-Читает/импортирует: [`apps/desktop/src/capture.cjs`](../../apps/desktop/src/capture.cjs), [`apps/desktop/src/crash-reports.cjs`](../../apps/desktop/src/crash-reports.cjs), [`apps/desktop/src/ipc-policy.cjs`](../../apps/desktop/src/ipc-policy.cjs), [`apps/desktop/src/native-presentation-desktop.cjs`](../../apps/desktop/src/native-presentation-desktop.cjs), [`apps/desktop/src/permissions.cjs`](../../apps/desktop/src/permissions.cjs), [`apps/desktop/src/persistent-updater.cjs`](../../apps/desktop/src/persistent-updater.cjs), [`apps/desktop/src/powerpoint.cjs`](../../apps/desktop/src/powerpoint.cjs), [`apps/desktop/src/presentation-helper.cjs`](../../apps/desktop/src/presentation-helper.cjs), [`apps/desktop/src/presenter-protocol.cjs`](../../apps/desktop/src/presenter-protocol.cjs), [`apps/desktop/src/private-test-basic-auth.cjs`](../../apps/desktop/src/private-test-basic-auth.cjs), [`apps/desktop/src/process-audio.cjs`](../../apps/desktop/src/process-audio.cjs), [`apps/desktop/src/remote-pc-capture.cjs`](../../apps/desktop/src/remote-pc-capture.cjs), [`apps/desktop/src/remote-pc-desktop.cjs`](../../apps/desktop/src/remote-pc-desktop.cjs), [`apps/desktop/src/remote-pc-helper.cjs`](../../apps/desktop/src/remote-pc-helper.cjs), [`apps/desktop/src/remote-pc-protocol.cjs`](../../apps/desktop/src/remote-pc-protocol.cjs), [`apps/desktop/src/server-policy.cjs`](../../apps/desktop/src/server-policy.cjs), [`apps/desktop/src/setup.cjs`](../../apps/desktop/src/setup.cjs), [`apps/desktop/src/slide-panel.cjs`](../../apps/desktop/src/slide-panel.cjs), [`apps/desktop/src/stop-panel.cjs`](../../apps/desktop/src/stop-panel.cjs), [`apps/desktop/src/updates.cjs`](../../apps/desktop/src/updates.cjs), [`package.json`](../../package.json).
+Читает/импортирует: [`apps/desktop/src/capture.cjs`](../../apps/desktop/src/capture.cjs), [`apps/desktop/src/crash-reports.cjs`](../../apps/desktop/src/crash-reports.cjs), [`apps/desktop/src/ipc-policy.cjs`](../../apps/desktop/src/ipc-policy.cjs), [`apps/desktop/src/native-presentation-desktop.cjs`](../../apps/desktop/src/native-presentation-desktop.cjs), [`apps/desktop/src/permissions.cjs`](../../apps/desktop/src/permissions.cjs), [`apps/desktop/src/persistent-updater.cjs`](../../apps/desktop/src/persistent-updater.cjs), [`apps/desktop/src/powerpoint.cjs`](../../apps/desktop/src/powerpoint.cjs), [`apps/desktop/src/presentation-helper.cjs`](../../apps/desktop/src/presentation-helper.cjs), [`apps/desktop/src/presenter-protocol.cjs`](../../apps/desktop/src/presenter-protocol.cjs), [`apps/desktop/src/private-test-basic-auth.cjs`](../../apps/desktop/src/private-test-basic-auth.cjs), [`apps/desktop/src/process-audio.cjs`](../../apps/desktop/src/process-audio.cjs), [`apps/desktop/src/remote-pc-capture.cjs`](../../apps/desktop/src/remote-pc-capture.cjs), [`apps/desktop/src/remote-pc-desktop.cjs`](../../apps/desktop/src/remote-pc-desktop.cjs), [`apps/desktop/src/remote-pc-helper.cjs`](../../apps/desktop/src/remote-pc-helper.cjs), [`apps/desktop/src/remote-pc-protocol.cjs`](../../apps/desktop/src/remote-pc-protocol.cjs), [`apps/desktop/src/server-policy.cjs`](../../apps/desktop/src/server-policy.cjs), [`apps/desktop/src/setup.cjs`](../../apps/desktop/src/setup.cjs), [`apps/desktop/src/slide-panel.cjs`](../../apps/desktop/src/slide-panel.cjs), [`apps/desktop/src/stop-panel.cjs`](../../apps/desktop/src/stop-panel.cjs), [`apps/desktop/src/updates.cjs`](../../apps/desktop/src/updates.cjs), [`apps/desktop/src/vmix-output-panel.cjs`](../../apps/desktop/src/vmix-output-panel.cjs), [`package.json`](../../package.json).
 
 Библиотеки/Node: `electron`, `node:crypto`, `node:fs`, `node:os`, `node:path`, `node:url`.
 
@@ -3425,6 +3425,146 @@ CastLink Client для Windows
 Библиотеки/Node: `node:child_process`, `node:crypto`, `node:fs`, `node:os`, `node:path`.
 
 Используют: [`apps/desktop/src/main.cjs`](../../apps/desktop/src/main.cjs), [`apps/desktop/tests/updates.test.cjs`](../../apps/desktop/tests/updates.test.cjs), [`apps/desktop/tests/windows-updates-smoke.cjs`](../../apps/desktop/tests/windows-updates-smoke.cjs).
+
+### apps/desktop/src/vmix-native-dependencies.cjs
+
+[`apps/desktop/src/vmix-native-dependencies.cjs`](../../apps/desktop/src/vmix-native-dependencies.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Библиотеки/Node: `node:fs`, `node:module`, `node:path`.
+
+Используют: [`apps/desktop/src/vmix-ndi-output.cjs`](../../apps/desktop/src/vmix-ndi-output.cjs), [`apps/desktop/src/vmix-omt-output.cjs`](../../apps/desktop/src/vmix-omt-output.cjs), [`apps/desktop/src/vmix-output-runtime.cjs`](../../apps/desktop/src/vmix-output-runtime.cjs).
+
+### apps/desktop/src/vmix-ndi-network.cjs
+
+[`apps/desktop/src/vmix-ndi-network.cjs`](../../apps/desktop/src/vmix-ndi-network.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Библиотеки/Node: `node:fs`, `node:os`, `node:path`.
+
+Используют: [`apps/desktop/src/vmix-output-panel.cjs`](../../apps/desktop/src/vmix-output-panel.cjs), [`apps/desktop/tests/vmix-ndi-network.test.cjs`](../../apps/desktop/tests/vmix-ndi-network.test.cjs).
+
+### apps/desktop/src/vmix-ndi-output.cjs
+
+[`apps/desktop/src/vmix-ndi-output.cjs`](../../apps/desktop/src/vmix-ndi-output.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-native-dependencies.cjs`](../../apps/desktop/src/vmix-native-dependencies.cjs).
+
+Библиотеки/Node: `node:fs`, `node:path`.
+
+Используют: [`apps/desktop/src/vmix-output-runtime.cjs`](../../apps/desktop/src/vmix-output-runtime.cjs), [`apps/desktop/tests/vmix-ndi-output.test.cjs`](../../apps/desktop/tests/vmix-ndi-output.test.cjs).
+
+Переменные окружения (только имена): `P`.
+
+### apps/desktop/src/vmix-omt-output.cjs
+
+[`apps/desktop/src/vmix-omt-output.cjs`](../../apps/desktop/src/vmix-omt-output.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-native-dependencies.cjs`](../../apps/desktop/src/vmix-native-dependencies.cjs).
+
+Библиотеки/Node: `node:path`.
+
+Используют: [`apps/desktop/src/vmix-output-runtime.cjs`](../../apps/desktop/src/vmix-output-runtime.cjs), [`apps/desktop/tests/vmix-omt-output.test.cjs`](../../apps/desktop/tests/vmix-omt-output.test.cjs).
+
+### apps/desktop/src/vmix-output-config.cjs
+
+[`apps/desktop/src/vmix-output-config.cjs`](../../apps/desktop/src/vmix-output-config.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Библиотеки/Node: `node:net`, `node:url`.
+
+Используют: [`apps/desktop/src/vmix-output-jobs.cjs`](../../apps/desktop/src/vmix-output-jobs.cjs), [`apps/desktop/src/vmix-srt-output.cjs`](../../apps/desktop/src/vmix-srt-output.cjs), [`apps/desktop/tests/vmix-livekit-srt.test.cjs`](../../apps/desktop/tests/vmix-livekit-srt.test.cjs), [`apps/desktop/tests/vmix-output-config.test.cjs`](../../apps/desktop/tests/vmix-output-config.test.cjs), [`apps/desktop/tests/vmix-srt-output.test.cjs`](../../apps/desktop/tests/vmix-srt-output.test.cjs).
+
+### apps/desktop/src/vmix-output-jobs.cjs
+
+[`apps/desktop/src/vmix-output-jobs.cjs`](../../apps/desktop/src/vmix-output-jobs.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-output-config.cjs`](../../apps/desktop/src/vmix-output-config.cjs), [`apps/desktop/src/vmix-slot-tracks.cjs`](../../apps/desktop/src/vmix-slot-tracks.cjs).
+
+Библиотеки/Node: `node:crypto`.
+
+Используют: [`apps/desktop/src/vmix-output-panel.cjs`](../../apps/desktop/src/vmix-output-panel.cjs), [`apps/desktop/tests/vmix-output-jobs.test.cjs`](../../apps/desktop/tests/vmix-output-jobs.test.cjs).
+
+### apps/desktop/src/vmix-output-panel.cjs
+
+[`apps/desktop/src/vmix-output-panel.cjs`](../../apps/desktop/src/vmix-output-panel.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/ipc-policy.cjs`](../../apps/desktop/src/ipc-policy.cjs), [`apps/desktop/src/vmix-ndi-network.cjs`](../../apps/desktop/src/vmix-ndi-network.cjs), [`apps/desktop/src/vmix-output-jobs.cjs`](../../apps/desktop/src/vmix-output-jobs.cjs), [`apps/desktop/src/vmix-slot-tracks.cjs`](../../apps/desktop/src/vmix-slot-tracks.cjs).
+
+Библиотеки/Node: `node:fs`, `node:path`.
+
+Используют: [`apps/desktop/src/main.cjs`](../../apps/desktop/src/main.cjs), [`apps/desktop/tests/vmix-output-panel-controller.test.cjs`](../../apps/desktop/tests/vmix-output-panel-controller.test.cjs).
+
+### apps/desktop/src/vmix-output-runtime.cjs
+
+[`apps/desktop/src/vmix-output-runtime.cjs`](../../apps/desktop/src/vmix-output-runtime.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-native-dependencies.cjs`](../../apps/desktop/src/vmix-native-dependencies.cjs), [`apps/desktop/src/vmix-ndi-output.cjs`](../../apps/desktop/src/vmix-ndi-output.cjs), [`apps/desktop/src/vmix-omt-output.cjs`](../../apps/desktop/src/vmix-omt-output.cjs), [`apps/desktop/src/vmix-slot-frames.cjs`](../../apps/desktop/src/vmix-slot-frames.cjs), [`apps/desktop/src/vmix-slot-source.cjs`](../../apps/desktop/src/vmix-slot-source.cjs), [`apps/desktop/src/vmix-srt-output.cjs`](../../apps/desktop/src/vmix-srt-output.cjs).
+
+Используют: [`apps/desktop/src/vmix-output-worker.cjs`](../../apps/desktop/src/vmix-output-worker.cjs), [`apps/desktop/tests/vmix-livekit-srt.test.cjs`](../../apps/desktop/tests/vmix-livekit-srt.test.cjs), [`apps/desktop/tests/vmix-output-runtime.test.cjs`](../../apps/desktop/tests/vmix-output-runtime.test.cjs).
+
+### apps/desktop/src/vmix-output-worker.cjs
+
+[`apps/desktop/src/vmix-output-worker.cjs`](../../apps/desktop/src/vmix-output-worker.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-output-runtime.cjs`](../../apps/desktop/src/vmix-output-runtime.cjs), [`apps/desktop/src/vmix-slot-tracks.cjs`](../../apps/desktop/src/vmix-slot-tracks.cjs), [`apps/desktop/src/vmix-srt-output.cjs`](../../apps/desktop/src/vmix-srt-output.cjs).
+
+Библиотеки/Node: `electron`.
+
+### apps/desktop/src/vmix-slot-frames.cjs
+
+[`apps/desktop/src/vmix-slot-frames.cjs`](../../apps/desktop/src/vmix-slot-frames.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Используют: [`apps/desktop/src/vmix-output-runtime.cjs`](../../apps/desktop/src/vmix-output-runtime.cjs), [`apps/desktop/tests/vmix-slot-frames.test.cjs`](../../apps/desktop/tests/vmix-slot-frames.test.cjs).
+
+### apps/desktop/src/vmix-slot-source.cjs
+
+[`apps/desktop/src/vmix-slot-source.cjs`](../../apps/desktop/src/vmix-slot-source.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-slot-tracks.cjs`](../../apps/desktop/src/vmix-slot-tracks.cjs).
+
+Библиотеки/Node: `node:crypto`.
+
+Используют: [`apps/desktop/src/vmix-output-runtime.cjs`](../../apps/desktop/src/vmix-output-runtime.cjs), [`apps/desktop/tests/vmix-livekit-srt.test.cjs`](../../apps/desktop/tests/vmix-livekit-srt.test.cjs), [`apps/desktop/tests/vmix-slot-source.test.cjs`](../../apps/desktop/tests/vmix-slot-source.test.cjs).
+
+### apps/desktop/src/vmix-slot-tracks.cjs
+
+[`apps/desktop/src/vmix-slot-tracks.cjs`](../../apps/desktop/src/vmix-slot-tracks.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Используют: [`apps/desktop/src/vmix-output-jobs.cjs`](../../apps/desktop/src/vmix-output-jobs.cjs), [`apps/desktop/src/vmix-output-panel.cjs`](../../apps/desktop/src/vmix-output-panel.cjs), [`apps/desktop/src/vmix-output-worker.cjs`](../../apps/desktop/src/vmix-output-worker.cjs), [`apps/desktop/src/vmix-slot-source.cjs`](../../apps/desktop/src/vmix-slot-source.cjs), [`apps/desktop/tests/vmix-slot-tracks.test.cjs`](../../apps/desktop/tests/vmix-slot-tracks.test.cjs).
+
+### apps/desktop/src/vmix-srt-output.cjs
+
+[`apps/desktop/src/vmix-srt-output.cjs`](../../apps/desktop/src/vmix-srt-output.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-output-config.cjs`](../../apps/desktop/src/vmix-output-config.cjs).
+
+Библиотеки/Node: `node:child_process`, `node:events`, `node:net`, `node:util`.
+
+Используют: [`apps/desktop/src/vmix-output-runtime.cjs`](../../apps/desktop/src/vmix-output-runtime.cjs), [`apps/desktop/src/vmix-output-worker.cjs`](../../apps/desktop/src/vmix-output-worker.cjs), [`apps/desktop/tests/vmix-srt-output.test.cjs`](../../apps/desktop/tests/vmix-srt-output.test.cjs).
 
 ### apps/desktop/src/window-slides-picker-preload.cjs
 
@@ -4010,6 +4150,144 @@ CastLink Client для Windows
 
 Библиотеки/Node: `node:assert/strict`, `node:crypto`, `node:events`, `node:fs`, `node:os`, `node:path`, `node:test`.
 
+### apps/desktop/tests/vmix-livekit-srt.test.cjs
+
+[`apps/desktop/tests/vmix-livekit-srt.test.cjs`](../../apps/desktop/tests/vmix-livekit-srt.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-output-config.cjs`](../../apps/desktop/src/vmix-output-config.cjs), [`apps/desktop/src/vmix-output-runtime.cjs`](../../apps/desktop/src/vmix-output-runtime.cjs), [`apps/desktop/src/vmix-slot-source.cjs`](../../apps/desktop/src/vmix-slot-source.cjs).
+
+Библиотеки/Node: `@livekit/rtc-node`, `node:assert/strict`, `node:child_process`, `node:dgram`, `node:events`, `node:test`, `node:timers/promises`.
+
+Переменные окружения (только имена): `CASTLINK_TEST_1080P`, `CASTLINK_TEST_FFMPEG`, `CASTLINK_TEST_LIVEKIT_URL`.
+
+### apps/desktop/tests/vmix-ndi-network.test.cjs
+
+[`apps/desktop/tests/vmix-ndi-network.test.cjs`](../../apps/desktop/tests/vmix-ndi-network.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-ndi-network.cjs`](../../apps/desktop/src/vmix-ndi-network.cjs).
+
+Библиотеки/Node: `node:assert/strict`, `node:fs`, `node:os`, `node:path`, `node:test`.
+
+### apps/desktop/tests/vmix-ndi-output.test.cjs
+
+[`apps/desktop/tests/vmix-ndi-output.test.cjs`](../../apps/desktop/tests/vmix-ndi-output.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-ndi-output.cjs`](../../apps/desktop/src/vmix-ndi-output.cjs).
+
+Библиотеки/Node: `node:assert/strict`, `node:child_process`, `node:fs`, `node:os`, `node:path`, `node:test`.
+
+Переменные окружения (только имена): `CC`, `NDI_RUNTIME_DIR_V6`.
+
+### apps/desktop/tests/vmix-omt-output.test.cjs
+
+[`apps/desktop/tests/vmix-omt-output.test.cjs`](../../apps/desktop/tests/vmix-omt-output.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-omt-output.cjs`](../../apps/desktop/src/vmix-omt-output.cjs).
+
+Библиотеки/Node: `koffi`, `node:assert/strict`, `node:child_process`, `node:fs`, `node:os`, `node:path`, `node:test`.
+
+Переменные окружения (только имена): `CC`.
+
+### apps/desktop/tests/vmix-output-config.test.cjs
+
+[`apps/desktop/tests/vmix-output-config.test.cjs`](../../apps/desktop/tests/vmix-output-config.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-output-config.cjs`](../../apps/desktop/src/vmix-output-config.cjs).
+
+Библиотеки/Node: `node:assert/strict`, `node:test`.
+
+### apps/desktop/tests/vmix-output-jobs.test.cjs
+
+[`apps/desktop/tests/vmix-output-jobs.test.cjs`](../../apps/desktop/tests/vmix-output-jobs.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-output-jobs.cjs`](../../apps/desktop/src/vmix-output-jobs.cjs).
+
+Библиотеки/Node: `node:assert/strict`, `node:test`.
+
+### apps/desktop/tests/vmix-output-panel-controller.test.cjs
+
+[`apps/desktop/tests/vmix-output-panel-controller.test.cjs`](../../apps/desktop/tests/vmix-output-panel-controller.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-output-panel.cjs`](../../apps/desktop/src/vmix-output-panel.cjs).
+
+Библиотеки/Node: `node:assert/strict`, `node:events`, `node:fs`, `node:os`, `node:path`, `node:test`.
+
+### apps/desktop/tests/vmix-output-panel.test.cjs
+
+[`apps/desktop/tests/vmix-output-panel.test.cjs`](../../apps/desktop/tests/vmix-output-panel.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Библиотеки/Node: `node:assert/strict`, `node:fs`, `node:path`, `node:test`.
+
+Переменные окружения (только имена): `CASTLINK_QA_CHROMIUM_BINARY`, `CASTLINK_QA_PLAYWRIGHT`, `CASTLINK_QA_SCREENSHOT_DIR`.
+
+### apps/desktop/tests/vmix-output-runtime.test.cjs
+
+[`apps/desktop/tests/vmix-output-runtime.test.cjs`](../../apps/desktop/tests/vmix-output-runtime.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-output-runtime.cjs`](../../apps/desktop/src/vmix-output-runtime.cjs).
+
+Библиотеки/Node: `node:assert/strict`, `node:test`.
+
+### apps/desktop/tests/vmix-slot-frames.test.cjs
+
+[`apps/desktop/tests/vmix-slot-frames.test.cjs`](../../apps/desktop/tests/vmix-slot-frames.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-slot-frames.cjs`](../../apps/desktop/src/vmix-slot-frames.cjs).
+
+Библиотеки/Node: `node:assert/strict`, `node:test`.
+
+### apps/desktop/tests/vmix-slot-source.test.cjs
+
+[`apps/desktop/tests/vmix-slot-source.test.cjs`](../../apps/desktop/tests/vmix-slot-source.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-slot-source.cjs`](../../apps/desktop/src/vmix-slot-source.cjs).
+
+Библиотеки/Node: `node:assert/strict`, `node:events`, `node:test`.
+
+### apps/desktop/tests/vmix-slot-tracks.test.cjs
+
+[`apps/desktop/tests/vmix-slot-tracks.test.cjs`](../../apps/desktop/tests/vmix-slot-tracks.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-slot-tracks.cjs`](../../apps/desktop/src/vmix-slot-tracks.cjs).
+
+Библиотеки/Node: `node:assert/strict`, `node:test`.
+
+### apps/desktop/tests/vmix-srt-output.test.cjs
+
+[`apps/desktop/tests/vmix-srt-output.test.cjs`](../../apps/desktop/tests/vmix-srt-output.test.cjs)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+Читает/импортирует: [`apps/desktop/src/vmix-output-config.cjs`](../../apps/desktop/src/vmix-output-config.cjs), [`apps/desktop/src/vmix-srt-output.cjs`](../../apps/desktop/src/vmix-srt-output.cjs).
+
+Библиотеки/Node: `node:assert/strict`, `node:child_process`, `node:dgram`, `node:events`, `node:fs`, `node:os`, `node:path`, `node:test`.
+
+Переменные окружения (только имена): `CASTLINK_TEST_FFMPEG`, `CASTLINK_TEST_FFPROBE`, `CASTLINK_TEST_SRT_RELAY`.
+
 ### apps/desktop/tests/window-slides-picker.test.cjs
 
 [`apps/desktop/tests/window-slides-picker.test.cjs`](../../apps/desktop/tests/window-slides-picker.test.cjs)
@@ -4189,6 +4467,24 @@ CastLink Client для Windows
 ### apps/desktop/ui/stop-panel.js
 
 [`apps/desktop/ui/stop-panel.js`](../../apps/desktop/ui/stop-panel.js)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+### apps/desktop/ui/vmix-outputs.css
+
+[`apps/desktop/ui/vmix-outputs.css`](../../apps/desktop/ui/vmix-outputs.css)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+### apps/desktop/ui/vmix-outputs.html
+
+[`apps/desktop/ui/vmix-outputs.html`](../../apps/desktop/ui/vmix-outputs.html)
+
+Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
+
+### apps/desktop/ui/vmix-outputs.js
+
+[`apps/desktop/ui/vmix-outputs.js`](../../apps/desktop/ui/vmix-outputs.js)
 
 Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
 
@@ -16282,7 +16578,7 @@ CastLink 永久更新工具 1.0.0
 
 Вспомогательная конфигурация/ресурс; назначение уточняется по исходнику и использующим файлам ниже.
 
-## docs · 89 файлов
+## docs · 90 файлов
 
 ### docs/ARCHITECTURE_SELF_HOSTED_RU.md
 
@@ -16739,6 +17035,12 @@ Persistent CastLink Updater Implementation Plan
 [`docs/superpowers/plans/2026-11-21-stable-release.md`](../superpowers/plans/2026-11-21-stable-release.md)
 
 CastLink 1.0.7 stable release plan
+
+### docs/superpowers/plans/2026-11-28-desktop-vmix-outputs.md
+
+[`docs/superpowers/plans/2026-11-28-desktop-vmix-outputs.md`](../superpowers/plans/2026-11-28-desktop-vmix-outputs.md)
+
+CastLink Desktop: выходы для vMix
 
 ### docs/superpowers/specs/2026-11-02-studio-runtime-design.md
 
