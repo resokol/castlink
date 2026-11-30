@@ -3,13 +3,32 @@ const { EventEmitter } = require('node:events');
 const original = Module._extensions['.ts'];
 Module._extensions['.ts'] = (module, file) => module._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText,file);
-const tasks = [], samples = [];
-const imports = { './rtcp-peer-report':require('../lib/rtcp-peer-report.ts'), './browser-runtime-diagnostics': require('../lib/browser-runtime-diagnostics.ts'), './session-http-bearer': require('./load-typescript.cjs').load('../lib/session-http-bearer.ts'), './media-stats':require('../lib/media-stats.ts'),'./telemetry-context':require('../lib/telemetry-context.ts'),
+const tasks = [], samples = [], statsTimers = new Set();
+let now = 1000;
+class FixtureDate extends Date { static now(){return now;} }
+const statsModule = {exports:{}};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(require.resolve('../lib/media-stats.ts'),'utf8'),{
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,
+  {module:statsModule,exports:statsModule.exports,
+    setTimeout:(callback,ms)=>{const timer={callback,at:now+ms};statsTimers.add(timer);return timer;},
+    clearTimeout:timer=>statsTimers.delete(timer)});
+const advance = ms => {
+  now += ms;
+  for (const timer of statsTimers) if (timer.at <= now) {
+    statsTimers.delete(timer);
+    timer.callback();
+  }
+};
+const flush = async condition => {
+  for (let step=0;step<40&&!condition();step++) await Promise.resolve();
+  assert.ok(condition(),'expected telemetry step did not complete');
+};
+const imports = { './rtcp-peer-report':require('../lib/rtcp-peer-report.ts'), './browser-runtime-diagnostics': require('../lib/browser-runtime-diagnostics.ts'), './session-http-bearer': require('./load-typescript.cjs').load('../lib/session-http-bearer.ts'), './media-stats':statsModule.exports,'./telemetry-context':require('../lib/telemetry-context.ts'),
   './audio-diagnostics':require('../lib/audio-diagnostics.ts'),'./video-diagnostics':require('../lib/video-diagnostics.ts'),'livekit-client':require('livekit-client') };
 const loaded = { exports:{} };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(require.resolve('../lib/rtc-telemetry.ts'),'utf8'),{
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,
-  {module:loaded,exports:loaded.exports,require:name=>imports[name],Date,crypto:require('node:crypto').webcrypto,AbortSignal,
+  {module:loaded,exports:loaded.exports,require:name=>imports[name],Date:FixtureDate,crypto:require('node:crypto').webcrypto,AbortSignal,
     fetch:async(_url,options)=>{samples.push(JSON.parse(options.body));return {ok:true};},
     setTimeout:(callback,ms)=>{const timer={callback,ms};tasks.push(timer);return timer;},clearTimeout:timer=>{const index=tasks.indexOf(timer);if(index>=0)tasks.splice(index,1);}});
 const room = new EventEmitter();
@@ -26,9 +45,18 @@ const hungVideo=publication('video','hung-video',()=>{calls.push('hung-video');r
 const participant={identity:'guest-one',name:'Guest',isLocal:false,trackPublications:new Map([['video',hungVideo],['audio-hung',hungAudio],['audio-good',healthy]])};
 room.remoteParticipants.set('guest-one',participant);
 (async()=>{
- const started=Date.now();const stop=loaded.exports.startRoomTelemetry(room,'media-room','malformed',undefined,'',()=>({enabled:true,paused:false,recoveryAttempts:3}));
- while(!tasks.length) await new Promise(resolve=>setTimeout(resolve,20));
- assert.ok(Date.now()-started<1500,'whole cycle is capped at 1000 ms even with multiple hanging tracks');
+ const stop=loaded.exports.startRoomTelemetry(room,'media-room','malformed',undefined,'',()=>({enabled:true,paused:false,recoveryAttempts:3}));
+ await flush(()=>calls.length===1 && statsTimers.size===1);
+ advance(599);
+ assert.equal(calls.length,1);
+ assert.equal(samples.length,0);
+ advance(1);
+ await flush(()=>calls.length===3 && statsTimers.size===1);
+ advance(399);
+ assert.equal(samples.length,0);
+ advance(1);
+ await flush(()=>tasks.length===1);
+ assert.equal(samples.length,1,'whole cycle publishes at 1000 ms with multiple hanging tracks');
  assert.deepEqual(calls,['hung-audio','healthy-audio','hung-video'],'audio is sampled before video');
  assert.equal(samples[0].audioPlayback.recoveryAttempts,3,'recovery counters are recorded even when stats hang');
  assert.equal(samples[0].streams.length,1);assert.equal(samples[0].streams[0].audio.receivedSamplesDelta,null);
@@ -70,7 +98,7 @@ room.remoteParticipants.set('guest-one',participant);
  sent=samples.at(-1).streams.find(s=>s.direction==='out');assert.equal(sent.audioTrack.capture.sampleRate,null,'failed settings read does not drop RTP diagnostics');
  room.localParticipant.trackPublications.clear();
  participant.trackPublications=new Map([['hung',hungAudio]]);
- const pending=tasks.shift().callback();await Promise.resolve();stop();const afterStop=samples.length;await pending;
+ const pending=tasks.shift().callback();await flush(()=>statsTimers.size===1);stop();const afterStop=samples.length;advance(600);await pending;
  assert.equal(samples.length,afterStop,'a pending stats read cannot send connected telemetry after teardown');
  assert.equal(samples.at(-1).state,'disconnected');assert.equal(tasks.length,0);
  console.log('PASS: audio-first bounded collection, mute/track metadata, original local capture settings, linked source energy, pruned counters, interval sampling, no post-stop writes');

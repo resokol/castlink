@@ -29,7 +29,14 @@ export async function sendPeerBridge(target: RoomTransferTarget, payload: Record
 }
 export async function verifyPeerBridge(data: any, raw: string, headers: Headers): Promise<{peer?:ServerPeer}|null> {
   const peer = typeof data.peerId === 'string' ? await getIncomingServerPeer(data.peerId) : undefined;
-  if (data.peerId && (!peer || peer.origin !== data.sourceOrigin || peer.installationId !== data.sourceInstallationId || peer.scope.kind === 'room' && peer.scope.roomId !== (data.roomId || data.roomRecord?.transferRoomId || data.authorization?.roomId))) return null;
+  if (data.peerId && (!peer || peer.origin !== data.sourceOrigin || peer.installationId !== data.sourceInstallationId)) return null;
+  if (peer?.scope.kind === 'room') {
+    const roomId = peer.scope.roomId;
+    const roomIds = [data.roomId, data.roomRecord?.transferRoomId, data.authorization?.roomId].filter(value => value !== undefined);
+    if (!roomIds.length || roomIds.some(value => value !== roomId)) return null;
+    const creatorIds = [data.roomRecord?.creatorAccessId, data.authorization?.creatorAccessId];
+    if (creatorIds.some(value => value !== undefined && value !== roomId)) return null;
+  }
   if (!peer && (!transferSecret() || !peerOriginAllowed(data.sourceOrigin))) return null;
   return verifyBridge(headers.get('x-studiolink-transfer-time') || '', headers.get('x-studiolink-transfer-nonce') || '',raw,headers.get('x-studiolink-transfer-signature') || '',peer?.secret) ? {peer:peer || undefined} : null;
 }

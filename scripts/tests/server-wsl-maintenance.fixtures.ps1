@@ -13,7 +13,7 @@ function Fixture {
  $root=Join-Path $testRoot ([guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($root)
  $s=[pscustomobject]@{schemaVersion=1;installationId=('a'*32);distroName=('CastLink-Server-'+('a'*12));rootPath=$root;releaseTag='server-wsl-v1.0.5-rc.1-085b087a2458';repository='resokol/castlink';rootfsSha256=('b'*64);phase='ready';desiredRunning=$true;autoStartAtLogon=$true}
  Write-CLMJson (Join-Path $root 'installation.json') $s
- $world=@{source=$s;events=(New-Object Collections.Generic.List[string]);fail='';after='';candidate=$false;marked=$false;sourceRunning=$true;gate='closed';disk=999999999999L;complete=$true;wrongOwner=$false}
+ $world=@{source=$s;events=(New-Object Collections.Generic.List[string]);fail='';after='';candidate=$false;marked=$false;sourceRunning=$true;taskEnabled=$true;targetPolicy='enabled';gate='closed';disk=999999999999L;complete=$true;wrongOwner=$false}
  $a={param($name,$ctx,$data)
   $world.events.Add($name)
   if($world.fail -ceq $name){throw ('Injected '+$name)}
@@ -22,8 +22,14 @@ function Fixture {
    'VerifyTarget' {return [pscustomobject]@{releaseTag='server-wsl-v1.0.6-cccccccccccc';version='1.0.6';sourceCommit=('c'*40);rootfs=[pscustomobject]@{sha256=('d'*64);expandedBytes=1048576};lifecycle=[pscustomobject]@{schemaVersion=1;runtimeContract='castlink-wsl-pg16-v1';postgresMajor=16;supportedSources=@($world.source.releaseTag)}}}
    'InspectSource' {return [pscustomobject]@{initialized=$true;complete=$world.complete;postgresMajor=16;dataBytes=1024;stopped=(-not $world.sourceRunning);guestInstallationId='11111111-1111-4111-8111-111111111111';release=[pscustomobject]@{buildId=($world.source.releaseTag -replace '^server-wsl-v','')}}}
    'FreeBytes' {return $world.disk}
-   'SourceTask' {return [pscustomobject]@{exists=$true;enabled=$true}}
-   'StopSource' {$world.sourceRunning=$false}
+   'SourceTask' {return [pscustomobject]@{exists=$true;enabled=$world.taskEnabled}}
+   'DisableSourceTask' {$world.taskEnabled=$false}
+   'RestoreSourceTask' {$world.taskEnabled=[bool]$ctx.task.enabled}
+   'BackupSourceState' {return [pscustomobject]@{running=$world.sourceRunning;distributionRunning=$world.sourceRunning}}
+   'StopSource' {
+    if($ctx.kind -ceq 'backup'){$ctx.backupTargetPolicy=$world.targetPolicy}
+    $world.sourceRunning=$false;$world.targetPolicy='disabled'
+   }
    'ExportTransfer' {[IO.File]::WriteAllBytes($ctx.transfer,[byte[]]@(0,255,13,10,128))}
    'ImportCandidate' {$world.candidate=$true;[void][IO.Directory]::CreateDirectory($ctx.candidateRoot);Write-CLMJson (Join-Path $ctx.candidateRoot 'installation.json') $ctx.candidate}
    'CandidateRegistered' {return $world.candidate}
@@ -36,7 +42,9 @@ function Fixture {
    'PrepareBindings' {return $ctx.candidate}
    'GateOpen' {$world.gate='committed'}
    'TerminateCandidate' {$world.candidate=$false}
-   'ResumeSource' {$world.sourceRunning=$true}
+   'ResumeSource' {$world.sourceRunning=$true;$world.targetPolicy='enabled'}
+   'RestoreBackupRunningPolicy' {$world.targetPolicy=$ctx.backupTargetPolicy}
+   'RestoreBackupStopped' {if($ctx.backupTargetPolicy){$world.targetPolicy=$ctx.backupTargetPolicy}}
    'ExportBundle' {[IO.File]::WriteAllBytes((Join-Path $data 'distribution.tar'),[byte[]]@(0,255,13,10,128))}
    'CheckIdentityConflict' {}
   }
@@ -74,7 +82,7 @@ function InstalledSourceFixture([string]$Profile,[bool]$Incomplete){
   function Get-CimInstance {param($ClassName,$Filter);return @()}
   function Invoke-CLMWsl($State,$Arguments,$InputFile,$OutputFile,$Limit,$Timeout){if($Arguments -contains 'inspect'){return '{"initialized":true,"complete":true,"postgresMajor":16,"dataBytes":128,"stopped":true}'};if($Arguments -contains 'status'){if($script:world.statusFailures -gt 0){$script:world.statusFailures--;throw 'Injected readiness after keeper persist'};return '{"ready":true,"buildId":"1.0.6-cccccccccccc","origin":"https://fixture.invalid"}'};return ''}
   function Invoke-CLMProcess($Exe,$Arguments,$InputFile,$OutputFile,$Limit,$Timeout){if($Arguments -contains '--list'){if($script:world.registered){return $script:world.state.distroName};return ''};if($Arguments -contains '--unregister'){$script:world.registered=$false};if($Arguments -contains '--import'){$script:world.registered=$true};if($Arguments -contains '--export'){[IO.File]::WriteAllBytes($Arguments[-1],[byte[]]@(0,255,128,13,10))};return ''}
-  function Import-CLMInstaller($Path){$script:world.imports++;if($script:world.keeperModule){return $script:world.keeperModule};New-Module -ArgumentList $Path -ScriptBlock {param($p);. $p;$script:WslExe=Join-Path $env:WINDIR 'System32/wsl.exe';function Start-CastlinkKeepalive($Root,$State){};function Stop-CastlinkKeepalive($Root,$State){};function Build-CastlinkNativePanelHost($Directory,$Output){[IO.File]::WriteAllText($Output,'synthetic compiled host, never executed')};Export-ModuleMember -Function *}}
+  function Import-CLMInstaller($Path){$script:world.imports++;if($script:world.keeperModule){return $script:world.keeperModule};New-Module -ArgumentList $Path -ScriptBlock {param($p);. $p;$script:WslExe=Join-Path $env:WINDIR 'System32/wsl.exe';function Start-CastlinkKeepalive($Root,$State){};function Stop-CastlinkKeepalive($Root,$State){};function Register-CastlinkRetention($Root,$State,$Directory,$PreviousRoot,$PreviousPin){$script:world.retentionRegistered=$Root};function Unregister-CastlinkRetention($Root,$State){$script:world.retentionUnregistered=$Root};function Build-CastlinkNativePanelHost($Directory,$Output){[IO.File]::WriteAllText($Output,'synthetic compiled host, never executed')};Export-ModuleMember -Function *}}
   Export-ModuleMember -Function *
  }
  return @{root=$root;public=$public;target=$target;targetPin=(Get-CLMHash (Join-Path $target 'manifest.json'));state=$s;world=$world;module=$module}
@@ -114,6 +122,105 @@ try {
  Test 'ambiguous gate release never resumes old data' {$f=Fixture;$f.world.after='GateOpen';Throws {Invoke-CastlinkMaintenance Update $f.root -TargetDirectory $testRoot -ExpectedManifestSha256 ('f'*64) -Confirmation $f.world.source.distroName -Adapter $f.adapter} 'Lost response';$f.world.after='';$r=Invoke-CastlinkMaintenance Recover $f.root -Adapter $f.adapter;Assert ($r.phase -eq 'completed') 'recover';Assert (-not ($f.world.events -contains 'ResumeSource')) 'source rolled back'}
  Test 'rollback firewall failure leaves source stopped and retry succeeds' {$f=Fixture;$f.world.fail='CandidateReady';Throws {Invoke-CastlinkMaintenance Update $f.root -TargetDirectory $testRoot -ExpectedManifestSha256 ('f'*64) -Confirmation $f.world.source.distroName -Adapter $f.adapter} 'Injected';$f.world.fail='ReleaseStoppedFirewall';Throws {Invoke-CastlinkMaintenance Recover $f.root -Adapter $f.adapter} 'Injected';Assert (-not $f.world.sourceRunning) 'source resumed';$f.world.fail='';$r=Invoke-CastlinkMaintenance Recover $f.root -Adapter $f.adapter;Assert ($r.phase -eq 'rolled-back') 'retry'}
  Test 'removal bundle is validated and unknown/nested files preserved' {$f=Fixture;$bundle=Join-Path $testRoot ('bundle-'+[guid]::NewGuid().ToString('N'));[IO.File]::WriteAllText((Join-Path $f.root 'unknown.txt'),'preserve');$nested=Join-Path $f.root 'child';[void][IO.Directory]::CreateDirectory($nested);[IO.File]::WriteAllText((Join-Path $nested 'installation.json'),'preserve');$r=Invoke-CastlinkMaintenance Remove $f.root -Confirmation $f.world.source.distroName -BundleDirectory $bundle -Adapter $f.adapter;Assert ($r.phase -eq 'removed') 'removed';$b=Read-CLMBundle $bundle;Assert ($b.schemaVersion -eq 1) 'bundle';Assert (Test-Path (Join-Path $f.root 'unknown.txt')) 'unknown deleted';Assert (Test-Path (Join-Path $nested 'installation.json')) 'nested deleted';[IO.File]::AppendAllText((Join-Path $bundle 'distribution.tar'),'tamper');Throws {Read-CLMBundle $bundle} 'checksum|size'}
+ Test 'backup preserves running and stopped source states and produces existing restore format' {
+  foreach($case in @(@{running=$true;desired=$true;taskEnabled=$true;policy='disabled'},@{running=$false;desired=$false;taskEnabled=$true;policy='enabled'},@{running=$false;desired=$true;taskEnabled=$false;policy='disabled'})){
+   $f=Fixture
+   $running=$case.running
+   $f.world.source.desiredRunning=$case.desired;$f.world.sourceRunning=$running;$f.world.taskEnabled=$case.taskEnabled;$f.world.targetPolicy=$case.policy
+   Write-CLMJson (Join-Path $f.root 'installation.json') $f.world.source
+   $bundle=Join-Path $testRoot ('backup-'+[guid]::NewGuid().ToString('N'))
+   $result=Invoke-CastlinkMaintenance Backup $f.root -BundleDirectory $bundle -Confirmation $f.world.source.distroName -Adapter $f.adapter
+   Assert ($result.kind -ceq 'backup' -and $result.phase -ceq 'completed') 'backup did not complete'
+   $saved=Read-CLMReceipt $f.root
+   Assert ($saved.phase -ceq 'ready' -and $saved.installationId -ceq $f.world.source.installationId -and $saved.desiredRunning -eq $case.desired) 'source receipt changed'
+   $archive=Read-CLMBundle $bundle
+   Assert ($archive.kind -ceq 'castlink-wsl-full-export' -and $archive.source.installationId -ceq $saved.installationId -and $archive.source.desiredRunning -eq $case.desired) 'existing restore bundle contract changed'
+   Assert ($f.world.sourceRunning -eq $running) 'source running state changed'
+   Assert ($f.world.taskEnabled -eq $case.taskEnabled -and $archive.task.enabled -eq $case.taskEnabled) 'source task enablement changed'
+   Assert ($f.world.targetPolicy -ceq $case.policy) 'guest target enablement changed'
+   $events=$f.world.events
+   Assert ($events.IndexOf('AssertSourceStopped') -ge 0 -and $events.IndexOf('AssertSourceStopped') -lt $events.IndexOf('ExportBundle')) 'export lacks stopped proof'
+   Assert ($events.Contains('DisableSourceTask') -and $events.Contains('RestoreSourceTask')) 'source task was not held and restored'
+   Assert ($events.Contains('ResumeSource') -eq $running) 'source resumed incorrectly'
+   Assert (-not ($events.Contains('UnregisterSource') -or $events.Contains('RemoveOwnedFiles'))) 'backup removed the source'
+   $destination=Join-Path $testRoot ('backup-restore-'+[guid]::NewGuid().ToString('N'))
+   $restored=Invoke-CastlinkMaintenance Restore $destination -BundleDirectory $bundle -Adapter $f.adapter
+   Assert ($restored.phase -ceq 'restored' -and $restored.source.installationId -ceq $saved.installationId) 'existing Restore could not consume backup'
+  }
+ }
+ Test 'backup refuses wrong confirmation ownership existing destination or nested destination before downtime' {
+  foreach($mode in @('confirmation','owner','existing','nested')){
+   $f=Fixture
+   $bundle=Join-Path $testRoot ('backup-refuse-'+[guid]::NewGuid().ToString('N'))
+   if($mode -ceq 'existing'){[void][IO.Directory]::CreateDirectory($bundle)}
+   if($mode -ceq 'nested'){$bundle=Join-Path $f.root 'backup'}
+   if($mode -ceq 'owner'){$f.world.wrongOwner=$true}
+   $confirmation=if($mode -ceq 'confirmation'){'wrong'}else{$f.world.source.distroName}
+   Throws {Invoke-CastlinkMaintenance Backup $f.root -BundleDirectory $bundle -Confirmation $confirmation -Adapter $f.adapter} 'confirmation|ownership|destination|outside|existing'
+   Assert (-not ($f.world.events.Contains('DisableSourceTask') -or $f.world.events.Contains('StopSource') -or $f.world.events.Contains('ExportBundle'))) 'failed backup preflight entered downtime'
+   Assert ($f.world.sourceRunning -and (Read-CLMReceipt $f.root).phase -ceq 'ready') 'failed backup preflight changed source'
+  }
+ }
+ Test 'backup tamper is refused by stock restore before import' {
+  $f=Fixture
+  $bundle=Join-Path $testRoot ('backup-tamper-'+[guid]::NewGuid().ToString('N'))
+  $null=Invoke-CastlinkMaintenance Backup $f.root -BundleDirectory $bundle -Confirmation $f.world.source.distroName -Adapter $f.adapter
+  [IO.File]::AppendAllText((Join-Path $bundle 'distribution.tar'),'tamper')
+  $dest=Join-Path $testRoot ('backup-tamper-restore-'+[guid]::NewGuid().ToString('N'))
+  Throws {Invoke-CastlinkMaintenance Restore $dest -BundleDirectory $bundle -Adapter $f.adapter} 'checksum|size'
+  Assert (-not ($f.world.events.Contains('RestoreImport') -or (Test-Path -LiteralPath $dest))) 'corrupt backup changed destination'
+ }
+ Test 'backup export interruption recovers source and leaves no complete partial archive' {
+  $f=Fixture
+  $bundle=Join-Path $testRoot ('backup-export-interrupted-'+[guid]::NewGuid().ToString('N'))
+  $f.world.after='ExportBundle'
+  Throws {Invoke-CastlinkMaintenance Backup $f.root -BundleDirectory $bundle -Confirmation $f.world.source.distroName -Adapter $f.adapter} 'Lost response'
+  $f.world.after=''
+  $recovered=Invoke-CastlinkMaintenance Recover $f.root -Adapter $f.adapter
+  Assert ($recovered.kind -ceq 'backup' -and $recovered.phase -ceq 'rolled-back') 'failed backup did not roll back'
+  Assert ($f.world.sourceRunning -and (Read-CLMReceipt $f.root).phase -ceq 'ready') 'source was not restored'
+  Assert ($f.world.events.Contains('RestoreSourceTask') -and -not $f.world.events.Contains('UnregisterSource') -and -not $f.world.events.Contains('RemoveOwnedFiles')) 'unsafe recovery calls'
+  Assert (-not (Test-Path -LiteralPath (Join-Path $bundle 'bundle.json'))) 'partial export was offered as a usable backup'
+ }
+ Test 'backup recovery retries failed source resume without unregistering' {
+  $f=Fixture
+  $bundle=Join-Path $testRoot ('backup-resume-interrupted-'+[guid]::NewGuid().ToString('N'))
+  $f.world.fail='ResumeSource'
+  Throws {Invoke-CastlinkMaintenance Backup $f.root -BundleDirectory $bundle -Confirmation $f.world.source.distroName -Adapter $f.adapter} 'Injected ResumeSource'
+  $f.world.fail=''
+  $recovered=Invoke-CastlinkMaintenance Recover $f.root -Adapter $f.adapter
+  Assert ($recovered.kind -ceq 'backup' -and $recovered.phase -cin @('completed','rolled-back')) 'backup recovery not terminal'
+  Assert ($f.world.sourceRunning -and (Read-CLMReceipt $f.root).phase -ceq 'ready') 'recover did not resume source'
+  Assert (-not ($f.world.events.Contains('UnregisterSource') -or $f.world.events.Contains('RemoveOwnedFiles'))) 'recover removed source'
+  if($recovered.phase -ceq 'completed'){$null=Read-CLMBundle $bundle}
+ }
+ Test 'backup publication interruption does not expose pending sidecar as a restore bundle' {
+  $f=Fixture
+  $bundle=Join-Path $testRoot ('backup-unpublished-'+[guid]::NewGuid().ToString('N'))
+  $progress={param($phase);if($phase -ceq 'backup-publish-bundle'){throw 'Injected before backup publication'}}
+  Throws {Invoke-CastlinkMaintenance Backup $f.root -BundleDirectory $bundle -Confirmation $f.world.source.distroName -Adapter $f.adapter -Progress $progress} 'before backup publication'
+  $recovered=Invoke-CastlinkMaintenance Recover $f.root -Adapter $f.adapter
+  Assert ($recovered.phase -ceq 'rolled-back' -and $f.world.sourceRunning) 'publication interruption did not resume source'
+  Assert (-not (Test-Path -LiteralPath (Join-Path $bundle 'bundle.json'))) 'unpublished sidecar was presented as verified'
+  Assert (-not ($f.world.events.Contains('UnregisterSource') -or $f.world.events.Contains('RemoveOwnedFiles'))) 'publication recovery removed source'
+ }
+ Test 'backup recovery resumes source and refuses a repinned archive' {
+  $f=Fixture
+  $bundle=Join-Path $testRoot ('backup-repinned-'+[guid]::NewGuid().ToString('N'))
+  $f.world.fail='ResumeSource'
+  Throws {Invoke-CastlinkMaintenance Backup $f.root -BundleDirectory $bundle -Confirmation $f.world.source.distroName -Adapter $f.adapter} 'Injected ResumeSource'
+  $f.world.fail=''
+  $archive=Join-Path $bundle 'distribution.tar'
+  $sidecar=Join-Path $bundle 'bundle.json'
+  $manifest=Read-CLMBundle $bundle
+  $data=[IO.File]::ReadAllBytes($archive);$data[0]=$data[0] -bxor 1;[IO.File]::WriteAllBytes($archive,$data)
+  $manifest.files[0].sha256=Get-CLMHash $archive
+  Write-CLMJson $sidecar $manifest
+  $null=Read-CLMBundle $bundle
+  $recovered=Invoke-CastlinkMaintenance Recover $f.root -Adapter $f.adapter
+  Assert ($recovered.phase -ceq 'rolled-back' -and $f.world.sourceRunning) 'changed archive was accepted or source recovery refused'
+  Assert (-not ($f.world.events.Contains('UnregisterSource') -or $f.world.events.Contains('RemoveOwnedFiles'))) 'repinned archive removed source'
+ }
  Test 'restore validates bundle before import and preserves host identity' {$f=Fixture;$bundle=Join-Path $testRoot ('restore-bundle-'+[guid]::NewGuid().ToString('N'));$null=Invoke-CastlinkMaintenance Remove $f.root -Confirmation $f.world.source.distroName -BundleDirectory $bundle -Adapter $f.adapter;$dest=Join-Path $testRoot 'restore-destination';$r=Invoke-CastlinkMaintenance Restore $dest -BundleDirectory $bundle -Adapter $f.adapter;Assert ($r.phase -eq 'restored') 'restore phase';Assert ($r.source.installationId -ceq $f.world.source.installationId) 'identity changed';Assert ($f.world.events.Contains('RestoreImport')) 'no import';Assert ($f.world.events.IndexOf('CheckIdentityConflict') -lt $f.world.events.IndexOf('RestoreImport')) 'conflict check ordering'}
  Test 'restore tamper fails before side effects' {$f=Fixture;$bundle=Join-Path $testRoot ('tamper-bundle-'+[guid]::NewGuid().ToString('N'));$null=Invoke-CastlinkMaintenance Remove $f.root -Confirmation $f.world.source.distroName -BundleDirectory $bundle -Adapter $f.adapter;[IO.File]::AppendAllText((Join-Path $bundle 'distribution.tar'),'tamper');Throws {Invoke-CastlinkMaintenance Restore (Join-Path $testRoot 'tampered-destination') -BundleDirectory $bundle -Adapter $f.adapter} 'checksum|size';Assert (-not $f.world.events.Contains('RestoreImport')) 'tampered import'}
 

@@ -2,8 +2,13 @@
 export const RoomEvent = Object.fromEntries([
   'TrackSubscribed', 'TrackPublished', 'ParticipantConnected', 'ParticipantDisconnected',
   'ParticipantMetadataChanged', 'TrackUnsubscribed', 'TrackMuted', 'TrackUnmuted',
-  'Reconnected', 'Disconnected',
+  'SignalReconnecting', 'Reconnecting', 'Reconnected', 'Disconnected',
 ].map(name => [name, name]));
+export const ConnectionState = {
+  Disconnected: 'disconnected', Connecting: 'connecting', Connected: 'connected',
+  Reconnecting: 'reconnecting', SignalReconnecting: 'signalReconnecting',
+};
+export const DisconnectReason = { CLIENT_INITIATED: 1, DUPLICATE_IDENTITY: 2, PARTICIPANT_REMOVED: 4, ROOM_DELETED: 5 };
 export const Track = { Kind: { Video: 'video', Audio: 'audio' }, Source: {
   Camera: 'camera', Microphone: 'microphone', ScreenShare: 'screen_share', ScreenShareAudio: 'screen_share_audio',
 } };
@@ -22,7 +27,10 @@ export class Room {
   emit(name: string, ...args: any[]) { for (const fn of this.listeners.get(name) || []) fn(...args); }
   removeAllListeners() { this.listeners.clear(); }
   async connect() { this.state = 'connected'; }
-  async disconnect() { this.state = 'disconnected'; }
+  async disconnect() {
+    this.state = ConnectionState.Disconnected;
+    this.emit(RoomEvent.Disconnected, DisconnectReason.CLIENT_INITIATED);
+  }
   async startAudio() {}
 }
 export const useParams = () => ({ slotId: 'slot-a' });
@@ -49,11 +57,35 @@ const participant = { identity: target.identity, sid: target.participantSid,
   trackPublications: new Map([['camera', publication('camera')], ['screen', publication('screen_share')]]),
 };
 let errorStatus = 0;
-window.fetch = async () => ({ ok: !errorStatus, status: errorStatus || 200, json: async () => ({ room: 'room-a', token: 'opaque-test-token', snapshot }) }) as Response;
+let pollBlocked: Promise<void> | undefined;
+let releasePoll: (() => void) | undefined;
+window.fetch = async () => {
+  await pollBlocked;
+  return { ok: !errorStatus, status: errorStatus || 200, json: async () => ({ room: 'room-a', token: 'opaque-test-token', snapshot }) } as Response;
+};
 export const qa = {
   assign() { snapshot = { ...snapshot, revision: snapshot.revision + 1, phase: 'assigned', target }; Room.current.remoteParticipants.set(target.identity, participant); Room.current.emit(RoomEvent.ParticipantConnected, participant); },
   leave() { Room.current.remoteParticipants.delete(target.identity); Room.current.emit(RoomEvent.ParticipantDisconnected, participant); },
-  reconnect() { Room.current.remoteParticipants.set(target.identity, participant); Room.current.emit(RoomEvent.Reconnected); },
+  interrupt() {
+    pollBlocked = new Promise(resolve => { releasePoll = resolve; });
+    Room.current.state = ConnectionState.SignalReconnecting;
+    Room.current.emit(RoomEvent.SignalReconnecting);
+  },
+  interruptMedia() {
+    Room.current.remoteParticipants.delete(target.identity);
+    Room.current.state = ConnectionState.Reconnecting;
+    Room.current.emit(RoomEvent.Reconnecting);
+  },
+  reconnect() {
+    Room.current.state = ConnectionState.Connected;
+    Room.current.remoteParticipants.set(target.identity, participant);
+    Room.current.emit(RoomEvent.Reconnected);
+  },
+  resumePolling() {
+    releasePoll?.();
+    releasePoll = undefined;
+    pollBlocked = undefined;
+  },
   idle() { snapshot = { ...snapshot, revision: snapshot.revision + 1, phase: 'empty', target: null }; },
   invalidate() { errorStatus = 403; },
 };

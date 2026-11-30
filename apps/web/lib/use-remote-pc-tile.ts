@@ -195,8 +195,15 @@ export function useRemotePcTile(room: Room, ref: RefObject<HTMLElement | null>, 
         const keyEvent = (event: KeyboardEvent) => {
             const matchingKeyUp = event.type === 'keyup' && heldKeys.has(event.code);
             if (event.type === 'keyup') { heldKeys.delete(event.code); remoteKeys.delete(event.code); }
-            if (!current() || event.target !== shell || event.isComposing || event.key === 'Process' || event.key === 'Dead')
+            if (event.target !== shell || event.isComposing || event.key === 'Process' || event.key === 'Dead')
                 return;
+            if (!current()) {
+                // The tile can retain DOM focus after losing the remote input latch.
+                // Remember locally observed modifiers until keyup, without sending them.
+                if (event.type === 'keydown' && /^(?:Alt|Control|Meta|Shift)(?:Left|Right)$/.test(event.code))
+                    heldKeys.add(event.code);
+                return;
+            }
             event.preventDefault();
             event.stopPropagation();
             if (matchingKeyUp) {

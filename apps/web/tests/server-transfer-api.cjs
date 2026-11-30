@@ -29,6 +29,10 @@ const accessTokens = [];
 const cookieWrites = [];
 let ownerExpiresAt = Date.now() + 8 * 3600_000;
 let receivedOwnerExpiry;
+let clustered = false;
+let controlOwnerVersion = '16b73d6c-5a60-4481-acf1-b203b80694a2';
+let ownerVersionReads = 0;
+let signedOwnerVersion;
 class MockRequest {
   constructor(url, { method = 'GET', headers = {}, body } = {}) {
     this.nextUrl = new URL(url); this.headers = new Headers(headers); this.method = method; this._body = body || '';
@@ -71,8 +75,18 @@ Module._load = function(name, ...rest) {
   };
   if (name === '../../../lib/studio-owner-access') return {
     isStudioOwner: async request => request?.headers?.get?.('x-studio') === 'yes',
-    studioOwnerSessionExpiresAt: async () => ownerExpiresAt,
+    verifiedStudioOwnerSession: async () => ({expiresAt:ownerExpiresAt,credentialVersion:`scoped:${controlOwnerVersion}`}),
     setStudioOwnerCookie: async (response, _request, studioId, expiresAt) => { receivedOwnerExpiry = expiresAt; response.cookies.set(`castlink-studio-owner-${studioId}`, 'signed-owner'); },
+    setVerifiedStudioOwnerCookie: (response, _request, studioId, expiresAt, version) => {
+      signedOwnerVersion = version;
+      receivedOwnerExpiry = expiresAt;
+      response.cookies.set(`castlink-studio-owner-${studioId}`, 'signed-owner');
+    },
+  };
+  if (name === '../../../lib/control-plane-client') return {
+    ...actualLoad.call(this, name, ...rest),
+    remoteControlPlaneConfig: () => clustered ? {url:new URL('https://central.invalid')} : null,
+    currentStudioOwnerAccessVersion: async () => {ownerVersionReads++; return controlOwnerVersion;},
   };
   if (name === '@/lib/room-admin') return { verifiedRoomAdminVersion: async () => null };
   if (name === '@/lib/moderator-access') return { verifiedModeratorVersion: async () => null, verifiedRoomModeratorSession: async () => null };
@@ -283,6 +297,40 @@ const guestTransfer = async (claims, forwardedFor) => {
   assert.notEqual(cookieWrites.at(-1)[0], 'studiolink-studio');
   response = await route.POST(req({ action: 'accept', ticket: issued.token }));
   assert.equal(response.status, 401, 'accepted tickets cannot be replayed');
+
+  clustered = true;
+  const clusterPrepare = {...acceptedPrepare, transferId: 'abef0000000000000000000000000001',
+    roomRecord:{name:'cluster-owner-room', transferRoomId:'cluster-room-id-123456'}};
+  rooms = [{...clusterPrepare.roomRecord}];
+  const signedPrepare = (body) => {
+    const time = String(Date.now()), nonce = require('node:crypto').randomUUID().replaceAll('-', '');
+    return route.POST(req(body, {url:'https://local.example/api/server-transfer?action=bridge', headers:{
+      'x-studiolink-transfer-time':time, 'x-studiolink-transfer-nonce':nonce,
+      'x-studiolink-transfer-signature':transfer.signBridge(time, nonce, JSON.stringify(body)),
+    }}));
+  };
+  assert.equal((await signedPrepare(clusterPrepare)).status, 403, 'Cluster rejects a signed legacy preparation without an owner credential');
+  const legacy = transfer.newTicket('studio', 'studio-default', clusterPrepare.roomRecord.name, undefined, undefined, ownerExpiresAt);
+  await transfer.updateTransferState(state => { state.tickets[legacy.hash] = legacy.ticket; });
+  assert.equal((await route.POST(req({action:'accept', ticket:legacy.token}))).status, 401, 'pre-upgrade owner tickets cannot acquire Cluster access');
+
+  const ownerCredential = {kind:'owner', credentialVersion:`scoped:${controlOwnerVersion}`,
+    roomId:clusterPrepare.roomRecord.transferRoomId, expiresAt:ownerExpiresAt};
+  const revokedPrepare = await signedPrepare({...clusterPrepare, authorization:ownerCredential});
+  assert.equal(revokedPrepare.status, 200, JSON.stringify(await revokedPrepare.json()));
+  assert.equal(ownerVersionReads, 0, 'target stages a signed source owner credential before it owns the assignment');
+  controlOwnerVersion = '66ec5fd0-d578-47e9-b61c-8dafe459637c';
+  assert.equal((await route.POST(req({action:'accept', ticket:(await revokedPrepare.json()).ticket}))).status, 401, 'rotated credentials cannot redeem a prepared Cluster ticket');
+  assert.equal(signedOwnerVersion, undefined);
+
+  const nextRoom = {name:'cluster-owner-current', transferRoomId:'cluster-room-id-678901'};
+  const nextPrepare = await signedPrepare({...clusterPrepare, transferId:'abef0000000000000000000000000002', roomRecord:nextRoom,
+    authorization:{...ownerCredential, roomId:nextRoom.transferRoomId, credentialVersion:`scoped:${controlOwnerVersion}`}});
+  assert.equal(nextPrepare.status, 200, JSON.stringify(await nextPrepare.json()));
+  const checkedOwner = await route.POST(req({action:'accept', ticket:(await nextPrepare.json()).ticket}));
+  assert.equal(checkedOwner.status, 200);
+  assert.equal(ownerVersionReads, 2, 'each attempt performs one central validation only');
+  assert.equal(signedOwnerVersion, controlOwnerVersion, 'the cookie uses exactly the version checked on redemption');
 
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('PASS: studio authorization, token-scoped guest migration, legacy cutoff, snapshot failure, empty-room studio handoff, signed bridge, collision protection, and one-use ticket exchange');

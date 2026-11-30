@@ -142,8 +142,42 @@ for(const remote of [false,true])test(`${remote?'Python':'Node'} strict adapter 
  assert.equal(f.posts.length,0);assert.equal(await stat(path.join(f.root,'.castlink-media')).then(()=>true,()=>false),false);assert.equal(await stat(f.guard.operation.scope).then(()=>true,()=>false),false);const retained=JSON.parse(await readFile(path.join(dir,'target-cursor.json'),'utf8'));assert.equal(retained.uncertain,false);assert.equal(retained.generation.epoch,0);
 }));
 test('one typed adapter rejects concurrent effects before touching the retained cursor',()=>fixture(async f=>{
- const executor=f.executor(),cursor=await openSetupTargetCursor(executor,false),dir=path.join(f.home,'profile');await mkdir(dir,{mode:0o700});await cursor.attach(dir,f.profile,true);const transport=createGuardedMediaTransport({executor,cursor,contract:f.contract,resources:f.resources,fileHashes:f.guard.fileHashes,binding:f.binding});let entered,release;const observed=new Promise(resolve=>entered=resolve),blocked=new Promise(resolve=>release=resolve);f.setOnPost(()=>{entered();return blocked;});const first=transport.execute({origin:f.binding.origin,studioId:f.binding.studioId,cookie:privateCookie,route:'/api/rooms',body:{action:'create',name:f.room.name,password:'f'.repeat(64),studioId:f.room.studioId,diagnostic:true}});
- try{await heldEffect(observed,first);await assert.rejects(transport.writePrivate('report.json','unsafe'));}finally{release();}assert.deepEqual(await first,f.room);const receipt=JSON.parse(await readFile(path.join(dir,'target-cursor.json'),'utf8'));assert.equal(receipt.uncertain,false);assert.equal(receipt.generation.epoch,2);assert.equal(await stat(path.join(f.root,'.castlink-media',f.binding.runId,'report.json')).then(()=>true,()=>false),false);
+ const executor=f.executor(),cursor=await openSetupTargetCursor(executor,false),dir=path.join(f.home,'profile');
+ await mkdir(dir,{mode:0o700});await cursor.attach(dir,f.profile,true);
+ let enter,release;
+ const entered=new Promise(resolve=>enter=resolve),blocked=new Promise(resolve=>release=resolve);
+ const dispatched=[];
+ const heldExecutor={run:async request=>{
+  const input=request.input?JSON.parse(Buffer.from(request.input).toString()):{};
+  if(input.route==='/api/rooms'&&input.body?.action==='create'){
+   enter();
+   await blocked;
+  }
+  dispatched.push(input.route||input.action);
+  return executor.run(request);
+ }};
+ const transport=createGuardedMediaTransport({executor:heldExecutor,cursor,contract:f.contract,resources:f.resources,fileHashes:f.guard.fileHashes,binding:f.binding});
+ const targetCursor=path.join(dir,'target-cursor.json');
+ const first=transport.execute({origin:f.binding.origin,studioId:f.binding.studioId,cookie:privateCookie,route:'/api/rooms',body:{action:'create',name:f.room.name,password:'f'.repeat(64),studioId:f.room.studioId,diagnostic:true}});
+ try{
+  // Wait for the real adapter to dispatch its first HTTP helper. The executor
+  // releases it after the concurrent call, before the actual TLS timeout starts.
+  await Promise.race([entered,first.then(()=>assert.fail('HTTP helper was not dispatched'))]);
+  const retained=await readFile(targetCursor,'utf8'),retainedFile=await stat(targetCursor),calls=dispatched.length;
+  assert.equal(JSON.parse(retained).uncertain,true,'first effect retains its pending cursor');
+  await assert.rejects(transport.writePrivate('report.json','unsafe'));
+  assert.equal(dispatched.length,calls,'concurrent effect did not reach the executor');
+  assert.equal(await readFile(targetCursor,'utf8'),retained,'concurrent effect did not change the retained cursor');
+  assert.equal((await stat(targetCursor)).ino,retainedFile.ino,'concurrent effect did not replace the retained cursor');
+ } finally {
+  release();
+  await first;
+ }
+ assert.deepEqual(await first,f.room);
+ assert.equal(f.posts.length,1,'first effect still completes over actual TLS');
+ const receipt=JSON.parse(await readFile(targetCursor,'utf8'));
+ assert.equal(receipt.uncertain,false);assert.equal(receipt.generation.epoch,2);
+ assert.equal(await stat(path.join(f.root,'.castlink-media',f.binding.runId,'report.json')).then(()=>true,()=>false),false);
 }));
 async function guardedFixture(f,remote,dropReply=false){const executor=f.executor(remote,dropReply),cursor=await openSetupTargetCursor(executor,remote),dir=path.join(f.home,'profile');await mkdir(dir,{mode:0o700});await cursor.attach(dir,f.profile,true);const transport=createGuardedMediaTransport({executor,cursor,contract:f.contract,resources:f.resources,fileHashes:f.guard.fileHashes,binding:f.binding});const call=(route,body)=>transport.execute({origin:f.binding.origin,studioId:f.binding.studioId,cookie:privateCookie,route,body});const created=await call('/api/rooms',{action:'create',name:f.room.name,password:'f'.repeat(64),studioId:f.room.studioId,diagnostic:true});return{transport,created,call,dir};}
 async function replaceProtected(file,bytes){const temp=file+'.replacement-'+randomUUID();await writeFile(temp,bytes,{mode:0o600});await rename(temp,file);const s=await stat(file);return{dev:s.dev,ino:s.ino,mode:384,sha256:sha(bytes)};}

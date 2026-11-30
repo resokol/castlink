@@ -439,6 +439,12 @@ def verified_product_download(adapter, folder, candidate):
 def product_command(adapter, registrations, command, requested, lang, auto_check):
     text = TEXT[lang]
     folder, state = choose_installation(adapter, registrations, requested)
+    if command in ('resume-update', 'rollback-update'):
+        with adapter.installation_lock(folder):
+            fresh = adapter.load_state(folder)
+            action = adapter.resume_update if command == 'resume-update' else adapter.rollback_update
+            action(folder, fresh, lang)
+        return 0
     if command == 'updates':
         if auto_check: adapter.set_update_preferences(folder, auto_check == 'on')
         print(text['preferences']+': '+text['on' if adapter.update_preferences(folder)['autoCheck'] else 'off'])
@@ -458,6 +464,7 @@ def product_command(adapter, registrations, command, requested, lang, auto_check
     if answer not in ('y', 'yes', 'да', '是'):
         print(text['cancel']); return 0
     with adapter.installation_lock(folder):
+        adapter.require_no_pending_update(folder)
         fresh = adapter.load_state(folder)
         if fresh['installationId'] != state['installationId'] or fresh['release'] != state['release']:
             raise ValueError('Installation identity or version changed after confirmation; check again')
@@ -497,7 +504,7 @@ def install_launcher(root, bindir):
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('command', nargs='?', choices=('install', 'check-updates', 'update', 'updates'))
+    p.add_argument('command', nargs='?', choices=('install', 'check-updates', 'update', 'resume-update', 'rollback-update', 'updates'))
     p.add_argument('--state-dir', type=Path)
     p.add_argument('--lang', choices=tuple(TEXT))
     p.add_argument('--auto-check', choices=('on', 'off'))
@@ -536,7 +543,7 @@ def main(argv=None):
             lang = args.lang or registrations['language']
             # Preferences remain available offline; every tool is still checked against its stored metadata.
             active = active_record(root)
-            if args.command == 'updates' and active['current']:
+            if args.command in ('updates', 'resume-update', 'rollback-update') and active['current']:
                 bundle = root / 'versions' / active['current']
                 verify_bundle(bundle)
             else:

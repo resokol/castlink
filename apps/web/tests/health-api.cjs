@@ -6,7 +6,8 @@ const source = fs.readFileSync(path.resolve(__dirname, "../app/api/health/route.
 
 assert.match(source, /status: ok \? "ok" : "degraded"/);
 assert.match(source, /LIVEKIT_SERVER_URL/);
-assert.match(source, /CASTLINK_TURN_HEALTH_HOST/);
+assert.match(source, /inspectTurn/);
+assert.doesNotMatch(source, /turn\.castlink\.ru/);
 assert.match(source, /storageBackend/);
 assert.match(source, /isStudioOwner\(request, studioId\)/);
 assert.match(source, /isRoomAdmin\(request, room, studioId\)/);

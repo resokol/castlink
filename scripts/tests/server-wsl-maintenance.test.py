@@ -100,12 +100,18 @@ class TransferTest(unittest.TestCase):
 
     def test_rc2_export_and_rc3_import_preserve_data_and_source_identity(self):
         self.source=self.fixture('published-rc2',RC2)
+        original_env = self.source / 'etc/castlink-server/web.env'
+        previous_env = ''.join(line for line in original_env.read_text().splitlines(keepends=True)
+            if line.partition('=')[0] not in ('CASTLINK_TURN_ENDPOINT_HOST', 'CASTLINK_TURN_LOCAL_HOST', 'CASTLINK_TURN_HEALTH_CA_FILE'))
+        original_env.write_text(previous_env)
         (self.target/'opt/castlink/release.json').write_text(json.dumps(RC3))
         state_path=self.source/'var/lib/castlink-server/state.json';before=state_path.read_bytes()
         data=self.export()
         with tarfile.open(fileobj=io.BytesIO(data),mode='r:') as archive:
             self.assertEqual(json.load(archive.extractfile('manifest.json'))['sourceRelease'],RC2)
         self.helper(self.target).import_(HOST,io.BytesIO(data))
+        self.assertEqual(original_env.read_text(), previous_env)
+        self.assertIn('CASTLINK_TURN_ENDPOINT_HOST=turn.example.org\n', (self.target/'etc/castlink-server/web.env').read_text())
         source=self.source/'var/lib/castlink-server';target=self.target/'var/lib/castlink-server'
         old=json.loads(before);new=json.loads((target/'state.json').read_text())
         for key in ('installationId','nodeId','address','origin','mediaIp','turnHost','publicHttps','roomCreationPasswordHash'):
@@ -170,6 +176,26 @@ class TransferTest(unittest.TestCase):
                     'buildId': '1.0.8-1afa39b54dd7', 'lifecycle': {**STABLE_107['lifecycle'], 'supportedSources':
                         [*STABLE_107['lifecycle']['supportedSources'], 'server-wsl-v1.0.7-0d16de2e782c']}}
         candidate = {**previous, 'version': '1.0.9', 'commit': 'b'*40, 'buildId': '1.0.9-'+'b'*12,
+                     'lifecycle': {**previous['lifecycle'], 'supportedSources':
+                         [*previous['lifecycle']['supportedSources'], 'server-wsl-v'+previous['buildId']]}}
+        self.assert_preserved_upgrade(previous, candidate)
+
+    def test_published_111_upgrades_to_retention_release_preserving_data(self):
+        previous = {**STABLE_107, 'version': '1.0.11',
+                    'commit': '508042e07f6dae18fb0fd353f65e0057ade8ffc5',
+                    'buildId': '1.0.11-508042e07f6d'}
+        candidate = {**previous, 'version': '1.0.13', 'commit': 'b'*40,
+                     'buildId': '1.0.13-'+'b'*12,
+                     'lifecycle': {**previous['lifecycle'], 'supportedSources':
+                         [*previous['lifecycle']['supportedSources'], 'server-wsl-v'+previous['buildId']]}}
+        self.assert_preserved_upgrade(previous, candidate)
+
+    def test_published_112_upgrades_to_retention_release_preserving_data(self):
+        previous = {**STABLE_107, 'version': '1.0.12',
+                    'commit': 'af092db44bcd00ead745d23089a04d741cfb4d3e',
+                    'buildId': '1.0.12-af092db44bcd'}
+        candidate = {**previous, 'version': '1.0.13', 'commit': 'b'*40,
+                     'buildId': '1.0.13-'+'b'*12,
                      'lifecycle': {**previous['lifecycle'], 'supportedSources':
                          [*previous['lifecycle']['supportedSources'], 'server-wsl-v'+previous['buildId']]}}
         self.assert_preserved_upgrade(previous, candidate)

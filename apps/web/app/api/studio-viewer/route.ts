@@ -8,6 +8,7 @@ import { readStudioState, validStudioClient } from "@/lib/studio-control";
 import { ensureRoomAccessVersions, readRooms, updateRooms, invalidateDiagnosticReceipts } from "@/lib/room-store";
 import { defaultStudioId, mediaRoomName, validateStudioId } from "../../../lib/studio-scope";
 import { canHostNamedRoom, verifiedRoomStudioSession, requireRoomCreatorUnchanged } from "../../../lib/room-studio-access";
+import { reserveLocalStudioGrant, StudioActivityError } from "../../../lib/studio-activity-client";
 
 import { studioViewingRoom, studioViewerVersion, verifiedStudioViewerInvite } from "../../../lib/studio-viewer-access";
 
@@ -57,7 +58,11 @@ export async function POST(request: NextRequest) {
       catch (error: any) { if (error?.status === 404 || error?.code === "not_found") participants = []; else throw error; }
       const viewerCount = participants.filter(p => p.identity.startsWith("stream-viewer-")).length;
       if (!viewerCount) return answer({ viewerCount: 0, room: viewingRoom });
-      const publisher = new AccessToken(key, secret, { identity: "studio-panel-main", name: "Studio Return", ttl: "5m", metadata: JSON.stringify({ role: "stream-publisher", studioId }) });
+      const grant = await reserveLocalStudioGrant(studioId);
+      const publisher = new AccessToken(key, secret, {
+        identity: "studio-panel-main", name: "Studio Return", ttl: "5m",
+        metadata: JSON.stringify({ role: "stream-publisher", studioId, ...(grant ? { studioAssignmentRevision: grant.assignmentRevision } : {}) }),
+      });
       publisher.addGrant({ room: viewingRoom, roomJoin: true, canPublish: true, canPublishSources: [TrackSource.CAMERA, TrackSource.MICROPHONE], canPublishData: false, canSubscribe: false });
       return answer({ viewerCount, room: viewingRoom, token: await publisher.toJwt() });
     }
@@ -102,5 +107,8 @@ export async function POST(request: NextRequest) {
       return answer({ online: !!main, tracks: tracks.length, ...(renewed ? { token: renewed } : {}) });
     }
     return answer({ error: "Неизвестное действие" }, 400);
-  } catch { return answer({ error: "Не удалось открыть поток студии" }, 502); }
+  } catch (error) {
+    const status = error instanceof StudioActivityError ? error.status === 403 ? 403 : 503 : 502;
+    return answer({ error: "Не удалось открыть поток студии" }, status);
+  }
 }

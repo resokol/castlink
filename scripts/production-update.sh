@@ -15,6 +15,10 @@ if [[ "$NEW_IMAGE" == *":latest" ]]; then
 fi
 
 cd "$ROOT"
+LOCK="$ROOT/.castlink-production-update.lock"
+if [[ -L "$LOCK" ]]; then echo 'refusing symlink update lock' >&2; exit 2; fi
+exec {operation_lock}>>"$LOCK"
+if ! flock -n "$operation_lock"; then echo 'another production update is running' >&2; exit 2; fi
 export CASTLINK_WEB_IMAGE="$NEW_IMAGE"
 node scripts/production-preflight.mjs "$(dirname "$COMPOSE_FILE")"
 docker image inspect "$NEW_IMAGE" >/dev/null
@@ -65,19 +69,35 @@ save_pending_images() {
   if ! mv -f -- "$temporary" "$RECEIPT"; then rm -f -- "$temporary"; return 1; fi
 }
 
+pending_root_arguments() {
+  local i item roots=''
+  pending_roots=()
+  for i in "${!pending_tags[@]}"; do
+    printf -v item '%s\t%s\n' "${pending_tags[$i]}" "${pending_ids[$i]}"
+    roots+="$item"
+  done
+  if [[ -n "$roots" ]]; then pending_roots=(--pending "$roots"); fi
+}
+
 # Keep exact working identities until replacement services and HTTP are verified.
 OLD_IMAGE="$(docker inspect studiolink-web --format '{{.Config.Image}}' 2>/dev/null || true)"
 OLD_ID="$(docker inspect studiolink-web --format '{{.Image}}' 2>/dev/null || true)"
 queue_image "$OLD_IMAGE" "$OLD_ID"
+previous_build=()
+if [[ -n "$OLD_IMAGE" && -n "$OLD_ID" ]] && observed="$(node scripts/production-image-retention.mjs observe --root "$ROOT" --scope "$COMPOSE_FILE" --image "$OLD_IMAGE" --identity "$OLD_ID" 2>/dev/null)" && [[ -n "$observed" ]]; then
+  previous_build=(--previous "$observed")
+fi
 converter_container="$(docker compose -f "$COMPOSE_FILE" ps -q presentation-converter 2>/dev/null || true)"
 if [[ -n "$converter_container" ]]; then
   old_converter_image="$(docker inspect "$converter_container" --format '{{.Config.Image}}' 2>/dev/null || true)"
   old_converter_id="$(docker inspect "$converter_container" --format '{{.Image}}' 2>/dev/null || true)"
   queue_image "$old_converter_image" "$old_converter_id"
 fi
-# A failed candidate can be retired after a future healthy update as well.
+# Record the exact pending candidate before touching the running services.
 new_id="$(docker image inspect "$NEW_IMAGE" --format '{{.Id}}')"
 queue_image "$NEW_IMAGE" "$new_id"
+pending_root_arguments
+node scripts/production-image-retention.mjs begin --root "$ROOT" --scope "$COMPOSE_FILE" --image "$NEW_IMAGE" --identity "$new_id" "${pending_roots[@]}"
 # Parent ownership is a separate marked-ID receipt; the legacy tag list grants none.
 if ! node scripts/production-image-retention.mjs register --root "$ROOT" --scope "$COMPOSE_FILE" --image "$NEW_IMAGE"; then
   echo 'parent image registration unavailable; unverified parent images retained' >&2
@@ -119,10 +139,17 @@ if [[ "$healthy" != "1" ]]; then
 fi
 
 curl -fsS http://127.0.0.1:"${CASTLINK_WEB_PORT:-3000}"/api/version
+if ! node scripts/production-image-retention.mjs commit --root "$ROOT" --scope "$COMPOSE_FILE" --image "$NEW_IMAGE" --identity "$new_id" "${previous_build[@]}"; then
+  echo 'healthy update complete; verified build history unavailable, images preserved' >&2
+  exit 0
+fi
 
 retire_previous_image() {
   local tag="$1" expected="$2" actual used container configured
   [[ "$tag" != "$NEW_IMAGE" ]] || return 0
+  # The shared installer namespace has several installation owners. Only the
+  # protective operator receipt may change for these tags.
+  [[ ! "$tag" =~ ^castlink-easy-web:[a-f0-9]{40}$ ]] || return 0
   actual="$(docker image inspect "$tag" --format '{{.Id}}' 2>/dev/null)" || return 1
   [[ "$actual" == "$expected" ]] || return 1
   # Includes stopped containers and other installations. Never force or prune.
@@ -132,7 +159,7 @@ retire_previous_image() {
     configured="$(docker inspect "$container" --format '{{.Config.Image}}')" || return 1
     [[ -n "$configured" && "$configured" != "$tag" ]] || return 1
   done <<< "$used"
-  if ! node scripts/production-image-retention.mjs allow-leaf --root "$ROOT" --scope "$COMPOSE_FILE" --image "$NEW_IMAGE" --candidate "$tag"; then return 1; fi
+  if ! node scripts/production-image-retention.mjs allow-leaf --root "$ROOT" --scope "$COMPOSE_FILE" --image "$NEW_IMAGE" --candidate "$tag" --identity "$expected" "${pending_roots[@]}"; then return 1; fi
   docker image rm --no-prune "$tag"
 }
 retained_tags=()
@@ -147,7 +174,8 @@ done
 pending_tags=("${retained_tags[@]}")
 pending_ids=("${retained_ids[@]}")
 save_pending_images || echo 'healthy update complete; pending cleanup receipt retained for retry' >&2
-if ! node scripts/production-image-retention.mjs cleanup --root "$ROOT" --scope "$COMPOSE_FILE" --image "$NEW_IMAGE"; then
+pending_root_arguments
+if ! node scripts/production-image-retention.mjs cleanup --root "$ROOT" --scope "$COMPOSE_FILE" --image "$NEW_IMAGE" "${pending_roots[@]}"; then
   echo 'healthy update complete; parent images retained for later verified cleanup' >&2
 fi
 printf '\nupdate complete: %s\n' "$NEW_IMAGE"

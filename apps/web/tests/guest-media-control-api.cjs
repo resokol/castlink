@@ -108,6 +108,20 @@ const report=(extra={})=>post({action:'report',participantSid:participant.sid,st
     assert.equal((await report({commandId:cameraCommand.id,state:{...state,...cameraState}})).status,200);
     view=await(await get()).json();assert.equal(view.result.ok,ok,'capture ACK confirms settings and active actual values, or saved camera-off choice');
   }
+  assert.equal((await post({action:'command',participantSid:'PA-4',patch:{audioProfile:'raw'}})).status,200);
+  const replacedSidCommand=sent.at(-1).command;
+  participant={...participant,sid:'PA-5'};
+  assert.equal((await report({commandId:replacedSidCommand.id,state:{...state,audioProfile:'raw'}})).status,409,'a new SID cannot acknowledge an ordinary command issued to its predecessor');
+  assert.equal((await report({commandId:replacedSidCommand.id,participantSid:'PA-4',error:'old failure'})).status,409,'late failure from ordinary media commands is also scoped to the old SID');
+  assert.equal((await(await get()).json()).command,undefined,'stale ordinary intent does not block a command for the replacement SID');
+  assert.equal((await post({action:'command',participantSid:'PA-5',patch:{audioProfile:'speech'}})).status,200);
+  const beforeRestart=sent.at(-1).command;
+  const freshStore={exports:{}};
+  vm.runInNewContext(transpile(require.resolve('../lib/guest-media-control-state.ts')),{module:freshStore,exports:freshStore.exports,require:()=>({}),Date:clock,Map});
+  const freshApi={exports:{}};
+  vm.runInNewContext(transpile(require.resolve('../app/api/guest-media-control/route.ts')),{module:freshApi,exports:freshApi.exports,require:name=>name==='@/lib/guest-media-control-state'?freshStore.exports:imports[name],process:{env:{}},Response,TextEncoder,Date:clock});
+  const late=await freshApi.exports.POST({headers:new Headers({authorization:'Bearer guest-token'}),json:async()=>body({action:'report',participantSid:'PA-5',commandId:beforeRestart.id,state})});
+  assert.equal(late.status,409,'reloaded web runtime cannot acknowledge a pre-restart command');
   const bytes=value=>new TextEncoder().encode(JSON.stringify(value));const valid={id:'control-id',participantSid:'PA-3',issuedAt:now,expiresAt:now+60000,patch:{audioProfile:'raw'}};
   assert.ok(protocol.parseGuestMediaSettingsCommand(bytes(valid),undefined,protocol.GUEST_MEDIA_SETTINGS_TOPIC,'PA-3',now));
   for(const [packet,sender,topic,sid] of [[valid,{identity:'guest-one'},protocol.GUEST_MEDIA_SETTINGS_TOPIC,'PA-3'],[valid,undefined,'wrong','PA-3'],[valid,undefined,protocol.GUEST_MEDIA_SETTINGS_TOPIC,'PA-4'],[{...valid,expiresAt:now-1},undefined,protocol.GUEST_MEDIA_SETTINGS_TOPIC,'PA-3'],[{...valid,patch:{audioProfile:'raw',enabled:true}},undefined,protocol.GUEST_MEDIA_SETTINGS_TOPIC,'PA-3']])assert.equal(protocol.parseGuestMediaSettingsCommand(bytes(packet),sender,topic,sid,now),undefined);

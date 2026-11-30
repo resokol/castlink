@@ -39,7 +39,7 @@ console.log("PASS: per-studio owner access is scoped, revocable and owner-link t
 // A standalone Next server can retain its internal URL behind the HTTPS proxy.
 // Owner links must use the already checked browser Origin when no node route exists.
 const { load } = require('./load-typescript.cjs');
-const { sameOrigin } = load('../lib/access.ts');
+const { sameOrigin, signAccess, roomVersion } = load('../lib/access.ts');
 let assigned = { ok: false, reason: 'unassigned' }, authorized = true, issued = 0;
 const route = load('../app/api/studio-access/route.ts', {
   '../../../lib/super-admin-access': { isSuperAdmin: async () => authorized },
@@ -71,5 +71,21 @@ function request(origin = 'https://castlink.example') {
   authorized = false;
   assert.equal((await route.POST(request())).status, 403);
   assert.equal(issued, before, 'ordinary callers cannot issue an invite');
+  const scope = 'studio-default', version = '942eafef-51b5-455e-b5f2-9b46631abc39';
+  process.env.CASTLINK_HOSTED_ACCESS = '0';
+  process.env.CASTLINK_SESSION_SECRET = 'phase4-test-owner-secret-with-sufficient-length';
+  process.env.STUDIOLINK_STUDIO_PASSWORD_HASH = 'phase4-test-legacy-owner';
+  process.env.STUDIOLINK_DEFAULT_STUDIO_ID = scope;
+  const { verifiedStudioOwnerSession } = load('../lib/studio-owner-access.ts', {
+    './control-plane-client': { currentStudioOwnerAccessVersion: async () => version },
+  });
+  const cookies = new Map([
+    ['studiolink-studio', {value:signAccess({kind:'studio',version:roomVersion(process.env.STUDIOLINK_STUDIO_PASSWORD_HASH)})}],
+    [`castlink-studio-owner-${roomVersion(scope).slice(0, 24)}`, {value:signAccess({kind:'studio-owner',studio:scope,version})}],
+  ]);
+  assert.match((await verifiedStudioOwnerSession({cookies}, scope)).credentialVersion, /^legacy:/);
+  assert.equal((await verifiedStudioOwnerSession({cookies}, scope, true)).credentialVersion, `scoped:${version}`, 'a valid scoped owner can transfer the default Cluster studio with a legacy cookie present');
+  cookies.delete(`castlink-studio-owner-${roomVersion(scope).slice(0, 24)}`);
+  assert.equal(await verifiedStudioOwnerSession({cookies}, scope, true), null, 'Cluster transfer cannot elevate a legacy-only owner');
   console.log('PASS: owner-link fallback uses checked public Origin; assigned-node routing and authorization preserved');
 })().catch(error => { console.error(error); process.exitCode = 1; });

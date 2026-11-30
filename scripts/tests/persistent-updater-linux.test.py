@@ -270,6 +270,8 @@ class Product(unittest.TestCase):
         self.events = []
         class Adapter:
             def load_state(adapter, folder): return copy.deepcopy(self.state)
+            def require_no_pending_update(adapter, folder):
+                if (folder / '.castlink-update-journal.json').exists(): raise ValueError('Pending update')
             def update_preferences(adapter, folder): return {'autoCheck': True}
             def set_update_preferences(adapter, folder, value): self.events.append(('prefs', folder, value))
             @contextlib.contextmanager
@@ -280,8 +282,19 @@ class Product(unittest.TestCase):
                 self.events.append(('download', folder, candidate))
                 yield folder / 'verified-package', {'version': candidate['version'], 'commit': 'b'*40, 'track': 'linux'}
             def apply_update(adapter, *args): self.events.append(('apply', args))
+            def resume_update(adapter, *args): self.events.append(('resume', args))
+            def rollback_update(adapter, *args): self.events.append(('rollback', args))
         self.adapter = Adapter()
         self.candidate = {'version': '1.0.1', 'commitPrefix': 'b'*12, 'body': 'Release notes', 'id': 50}
+
+    def test_recovery_uses_selected_installation_lock_without_network_or_confirmation(self):
+        for command, action in [('resume-update', 'resume'), ('rollback-update', 'rollback')]:
+            with self.subTest(command=command):
+                self.events.clear()
+                with patch.object(m, 'select_product', side_effect=AssertionError('no network')), patch('builtins.input', side_effect=AssertionError('explicit recovery command')):
+                    self.assertEqual(m.product_command(self.adapter, self.registry, command, None, 'en', None), 0)
+                self.assertEqual([event[0] for event in self.events], ['lock', action])
+                self.assertEqual(self.events[-1][1][0], self.folder)
 
     def run_product(self, command, confirm='n'):
         with patch.object(m, 'select_product', return_value=self.candidate), patch.object(m, 'verify_product_release', return_value={'sourceCommit':'b'*40}), patch.object(m, 'verified_product_download', side_effect=lambda adapter, folder, candidate: adapter.downloaded_update(folder, candidate)), patch('builtins.input', return_value=confirm), contextlib.redirect_stdout(io.StringIO()):

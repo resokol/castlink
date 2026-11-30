@@ -16,8 +16,8 @@ if [[ "$OUTPUT" == "/" || "$OUTPUT" == "." ]]; then
 fi
 
 mkdir -p "$(dirname "$OUTPUT")"
-TMP="$OUTPUT.tmp.$$"
-trap 'rm -f "$TMP"' EXIT
+TMP="$(mktemp "$OUTPUT.tmp.XXXXXX")"
+trap 'rm -f -- "$TMP"' EXIT
 
 docker compose -f "$COMPOSE_FILE" exec -T postgres sh -lc '
   set -eu
@@ -35,9 +35,13 @@ docker compose -f "$COMPOSE_FILE" exec -T postgres sh -lc '
   pg_restore --list >/dev/null
 ' < "$TMP"
 
-mv "$TMP" "$OUTPUT"
+docker compose -f "$COMPOSE_FILE" exec -T postgres sh -lc '
+  pg_restore --exit-on-error --file=/dev/null
+' < "$TMP"
+
+mv -- "$TMP" "$OUTPUT"
 chmod 600 "$OUTPUT"
-sha256sum "$OUTPUT" > "$OUTPUT.sha256"
+(cd "$(dirname "$OUTPUT")" && sha256sum -- "$(basename "$OUTPUT")") > "$OUTPUT.sha256"
 chmod 600 "$OUTPUT.sha256"
 trap - EXIT
 

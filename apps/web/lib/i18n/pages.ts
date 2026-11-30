@@ -429,9 +429,9 @@ export const pagesMessages: Record<string, readonly [string, string, string?]> =
     "The available CastLink nodes currently have no spare capacity.",
     "可用的 CastLink 节点当前没有剩余容量。"
   ],
-  "Нельзя менять сервер во время активного эфира.": [
-    "The server cannot be changed during a live broadcast.",
-    "直播期间无法更换服务器。"
+  "Назначение защищено. Для смены сервера используйте ручной перенос.": [
+    "The assignment is protected. Use a manual transfer to change servers.",
+    "服务器分配受保护。如需更换服务器，请使用手动迁移。"
   ],
   "Выбранный сервер сейчас недоступен или заполнен.": [
     "The selected server is currently unavailable or full.",
@@ -490,9 +490,9 @@ export const pagesMessages: Record<string, readonly [string, string, string?]> =
     "Studios and servers",
     "导播室和服务器"
   ],
-  "Одна физическая node может обслуживать несколько изолированных студий. Auto выбирает node по текущей мощности.": [
-    "One physical node can serve several isolated studios. Auto selects a node based on current capacity.",
-    "一个物理节点可服务多个独立导播室。自动模式会根据当前容量选择节点。"
+  "Auto выбирает сервер при первом назначении. Студия сохраняет назначенный сервер между эфирами.": [
+    "Auto selects a server for the first assignment. The studio keeps its assigned server between broadcasts.",
+    "自动模式仅用于首次选择服务器。导播室在两次直播之间保留已分配的服务器。"
   ],
   "Новая студия": [
     "New studio",

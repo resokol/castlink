@@ -1,5 +1,6 @@
 import { atomicWriteJson, readJson, runtimeFile } from "./persistent-storage";
 import { RoomServiceClient, TrackSource } from "livekit-server-sdk";
+import { reserveLocalStudioGrant, StudioActivityError } from "./studio-activity-client";
 export const PRIVATE_TALKBACK_LEASE_MS = 60_000;
 export type PrivateTalkbackSession = {
   id: string; studioId: string; room: string; roomAssociation: string; parentRoom: string; roomName: string;
@@ -56,13 +57,37 @@ function restrictedPermission(session: PrivateTalkbackSession) {
   const allowed = sources.filter(source => source !== TrackSource.MICROPHONE);
   return { ...session.originalPermission, canPublish: allowed.length > 0 && session.originalPermission.canPublish !== false, canPublishSources: allowed };
 }
+
+async function restoreProgrammePermission(session: PrivateTalkbackSession, lk: RoomServiceClient) {
+  let participant;
+  try { participant = await lk.getParticipant(session.parentRoom, session.target); }
+  catch (error) { if (!missing(error)) throw error; }
+  if (participant?.sid !== session.targetSid) return false;
+  let metadata: string | undefined;
+  if (session.originalPermission.canPublish !== false) {
+    let grant;
+    try { grant = await reserveLocalStudioGrant(session.studioId); }
+    catch (error) {
+      if (error instanceof StudioActivityError && error.status === 403) return false;
+      throw error;
+    }
+    try { participant = await lk.getParticipant(session.parentRoom, session.target); }
+    catch (error) { if (!missing(error)) throw error; return false; }
+    if (participant.sid !== session.targetSid) return false;
+    if (grant) metadata = JSON.stringify({ ...JSON.parse(participant.metadata || "{}"), studioAssignmentRevision: grant.assignmentRevision });
+  }
+  await lk.updateParticipant(session.parentRoom, session.target, { permission: session.originalPermission, ...(metadata ? { metadata } : {}) });
+  return true;
+}
 /** Persist the reply gate before touching either microphone. Call under serializeTalkback. */
 export async function beginPrivateTalkbackReply(session: PrivateTalkbackSession, replyId: string, lk: RoomServiceClient) {
   if (session.reply?.active && session.reply.ready) return session.reply.id;
   // A missing private recipient must never interrupt the programme microphone.
-  await lk.getParticipant(session.roomName, session.guestIdentity);
+  const guest = await lk.getParticipant(session.roomName, session.guestIdentity);
   const participant = await lk.getParticipant(session.parentRoom, session.target);
   if (participant.sid !== session.targetSid) throw new Error("Гость переподключился");
+  const grant = await reserveLocalStudioGrant(session.studioId);
+  const metadata = grant ? JSON.stringify({ ...JSON.parse(guest.metadata || "{}"), studioAssignmentRevision: grant.assignmentRevision }) : undefined;
   if (!session.reply?.active) {
     session.originalPermission = participant.permission ? { ...participant.permission } : { canPublish: true, canSubscribe: true, canPublishData: true, canPublishSources: [] };
     session.restoreMicrophone = participant.tracks.some(track => track.source === TrackSource.MICROPHONE && !track.muted);
@@ -73,7 +98,8 @@ export async function beginPrivateTalkbackReply(session: PrivateTalkbackSession,
   for (const track of participant.tracks) if (track.source === TrackSource.MICROPHONE) await lk.mutePublishedTrack(session.parentRoom, session.target, track.sid, true);
   await lk.updateParticipant(session.parentRoom, session.target, { permission: restrictedPermission(session) });
   if ((await lk.getParticipant(session.parentRoom, session.target)).sid !== session.targetSid) throw new Error("Гость переподключился");
-  await lk.updateParticipant(session.roomName, session.guestIdentity, { permission: { canPublish: true, canPublishSources: [TrackSource.MICROPHONE], canSubscribe: true, canPublishData: false } });
+  if ((await lk.getParticipant(session.roomName, session.guestIdentity)).sid !== guest.sid) throw new Error("Гость переподключился");
+  await lk.updateParticipant(session.roomName, session.guestIdentity, { permission: { canPublish: true, canPublishSources: [TrackSource.MICROPHONE], canSubscribe: true, canPublishData: false }, ...(metadata ? { metadata } : {}) });
   session.reply!.ready = true; await savePrivateTalkbackSessions();
   return session.reply!.id;
 }
@@ -83,10 +109,8 @@ export async function endPrivateTalkbackReply(session: PrivateTalkbackSession, l
   if (!reply?.active) return allowRestore && reply?.restoreMicrophone === true && !session.endedAt;
   try { await lk.updateParticipant(session.roomName, session.guestIdentity, { permission: { canPublish: false, canPublishSources: [TrackSource.MICROPHONE], canSubscribe: true, canPublishData: false } }); }
   catch (error) { if (!missing(error)) throw error; }
-  let participant;
-  try { participant = await lk.getParticipant(session.parentRoom, session.target); } catch (error) { if (!missing(error)) throw error; }
-  if (participant?.sid === session.targetSid) await lk.updateParticipant(session.parentRoom, session.target, { permission: session.originalPermission });
-  const restore = allowRestore && session.restoreMicrophone && participant?.sid === session.targetSid;
+  const restored = await restoreProgrammePermission(session, lk);
+  const restore = allowRestore && session.restoreMicrophone && restored;
   reply.active = false; reply.restoreMicrophone = restore; session.restoreMicrophone = restore;
   await savePrivateTalkbackSessions();
   return restore;
@@ -101,9 +125,7 @@ export async function closePrivateTalkbackSession(session: PrivateTalkbackSessio
     if (session.reply?.active) await endPrivateTalkbackReply(session, lk, false);
   } else {
     // One-time cleanup of records from the former whole-session microphone gate.
-    let participant;
-    try { participant = await lk.getParticipant(session.parentRoom, session.target); } catch (error) { if (!missing(error)) throw error; }
-    if (participant?.sid === session.targetSid) await lk.updateParticipant(session.parentRoom, session.target, { permission: session.originalPermission });
+    await restoreProgrammePermission(session, lk);
   }
   session.restoreMicrophone = false;
   session.endedAt = Date.now(); session.closing = false; session.timer = undefined;

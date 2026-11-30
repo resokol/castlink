@@ -124,6 +124,15 @@ class RuntimeTest(unittest.TestCase):
                 runtime.materialize(state)
                 self.assertEqual(sum(call.args[0][0] == '/usr/sbin/ip' for call in invoke.call_args_list), 1)
                 self.assertEqual(json.loads((config / 'livekit.json').read_text())['rtc']['ips'], {'includes': [state['mediaIp'] + '/32']})
+                web_env = config / 'web.env'
+                generated = web_env.read_text()
+                self.assertIn('CASTLINK_TURN_ENDPOINT_HOST=' + state['turnHost'] + '\n', generated)
+                self.assertIn('CASTLINK_TURN_LOCAL_HOST=127.0.0.1\n', generated)
+                legacy = ''.join(line for line in generated.splitlines(keepends=True)
+                    if line.partition('=')[0] not in ('CASTLINK_TURN_ENDPOINT_HOST', 'CASTLINK_TURN_LOCAL_HOST', 'CASTLINK_TURN_HEALTH_CA_FILE'))
+                web_env.write_text(legacy)
+                runtime.materialize(state)
+                self.assertEqual(web_env.read_text(), legacy, 'existing generated environment is preserved')
                 (config / 'livekit.json').write_text('operator-owned configuration')
                 files = {f.name: f.read_bytes() for f in config.iterdir()}
                 with self.assertRaisesRegex(ValueError, 'Existing runtime configuration differs'): runtime.materialize(state)

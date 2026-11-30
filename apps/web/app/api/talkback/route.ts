@@ -9,6 +9,7 @@ import { readRooms } from "@/lib/room-store";
 import { defaultStudioId, mediaRoomName, validateStudioId } from "@/lib/studio-scope";
 import { validStudioClient, readStudioState } from "@/lib/studio-control";
 import { consumeRateLimit, rateLimitHeaders } from "@/lib/rate-limit";
+import { readLocalStudioAssignment, reserveLocalStudioGrant, StudioActivityError } from "../../../lib/studio-activity-client";
 import { PRIVATE_TALKBACK_LEASE_MS, privateTalkbackSessions, closePrivateTalkbackSession, loadPrivateTalkbackSessions, savePrivateTalkbackSessions, beginPrivateTalkbackReply, endPrivateTalkbackReply, serializeTalkback, type PrivateTalkbackSession } from "../../../lib/talkback-session";
 
 const client = () => new RoomServiceClient(process.env.LIVEKIT_SERVER_URL || "http://127.0.0.1:7880", process.env.LIVEKIT_API_KEY, process.env.LIVEKIT_API_SECRET);
@@ -50,9 +51,10 @@ async function validateSession(session: PrivateTalkbackSession, lk: RoomServiceC
 }
 async function offer(session: PrivateTalkbackSession, guest: boolean) {
   const identity = guest ? session.guestIdentity : session.staffIdentity;
+  const grant = guest ? await readLocalStudioAssignment(session.studioId) : await reserveLocalStudioGrant(session.studioId);
   const token = new AccessToken(process.env.LIVEKIT_API_KEY!, process.env.LIVEKIT_API_SECRET!, {
     identity, name: guest ? "Гость: приватный разговор" : session.staffName, ttl: "60s",
-    metadata: JSON.stringify({ role: "private-talkback", studioId: session.studioId, sessionId: session.id }),
+    metadata: JSON.stringify({ role: "private-talkback", studioId: session.studioId, sessionId: session.id, ...(grant ? { studioAssignmentRevision: grant.assignmentRevision } : {}) }),
   });
   // A reusable guest JWT must never re-enable publishing after reply-end restores the programme microphone.
   // Only reply-begin grants the currently connected private participant permission to publish.
@@ -156,7 +158,10 @@ export async function GET(request: NextRequest) {
 }
 export async function POST(request: NextRequest) {
   try { return await handle(request, await request.json(), "POST"); }
-  catch { return json({ error: "Не удалось начать приватный разговор" }, 502); }
+  catch (error) {
+    const status = error instanceof StudioActivityError ? error.status === 403 ? 403 : 503 : 502;
+    return json({ error: "Не удалось начать приватный разговор" }, status);
+  }
 }
 export async function DELETE(request: NextRequest) {
   try { return await handle(request, await request.json(), "DELETE"); }

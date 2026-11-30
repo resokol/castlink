@@ -22,28 +22,32 @@ export async function validStudioOwnerInvite(value: string, studioId: string) {
   const claims = readAccess(value);
   if (claims?.kind !== "studio-owner-invite" || !accessStudioMatches(claims, scope)) return null;
   const version = await currentStudioOwnerAccessVersion(scope);
-  return claims.version === version ? claims : null;
+  return claims.version === version ? { ...claims, version } : null;
 }
 
 export async function isStudioOwner(request: NextRequest, studioId: string) {
-  if (!hasHostedAccess(request)) return false;
-  const scope = validateStudioId(studioId);
-  if (scope === defaultStudioId() && isStudio(request)) return true; // Legacy default-studio access is not platform access.
-  const claims = readAccess(request.cookies.get(cookieName(scope))?.value);
-  if (claims?.kind !== "studio-owner" || !accessStudioMatches(claims, scope)) return false;
-  const version = await currentStudioOwnerAccessVersion(scope);
-  return claims.version === version;
+  return !!await verifiedStudioOwnerSession(request, studioId);
 }
 
-/** Preserve the verified source login lifetime across a short-lived transfer ticket. */
-export async function studioOwnerSessionExpiresAt(request: NextRequest, studioId: string) {
+/** Bind a transferable owner credential to the version and lifetime verified together. */
+export async function verifiedStudioOwnerSession(request: NextRequest, studioId: string, scopedOnly = false) {
+  if (!hasHostedAccess(request)) return null;
   const scope = validateStudioId(studioId);
-  if (!(await isStudioOwner(request, scope))) return null;
-  const cookie = scope === defaultStudioId() && isStudio(request)
-    ? "studiolink-studio" : cookieName(scope);
+  const legacy = !scopedOnly && scope === defaultStudioId() && isStudio(request);
+  const cookie = legacy ? "studiolink-studio" : cookieName(scope);
   const claims = readAccess(request.cookies.get(cookie)?.value);
-  return claims && Number.isSafeInteger(claims.exp) && claims.exp > Date.now()
-    ? Math.min(claims.exp, Date.now() + lifetimeSeconds * 1000) : null;
+  if (!claims || !Number.isSafeInteger(claims.exp) || claims.exp <= Date.now()) return null;
+  if (!legacy && (claims.kind !== "studio-owner" || !accessStudioMatches(claims, scope) ||
+      claims.version !== await currentStudioOwnerAccessVersion(scope))) return null;
+  if (claims.exp <= Date.now()) return null;
+  return {
+    expiresAt: Math.min(claims.exp, Date.now() + lifetimeSeconds * 1000),
+    credentialVersion: legacy ? `legacy:${roomVersion(process.env.STUDIOLINK_STUDIO_PASSWORD_HASH)}` : `scoped:${claims.version}`,
+  };
+}
+
+export async function studioOwnerSessionExpiresAt(request: NextRequest, studioId: string) {
+  return (await verifiedStudioOwnerSession(request, studioId))?.expiresAt ?? null;
 }
 
 export async function setStudioOwnerCookie(
@@ -54,6 +58,12 @@ export async function setStudioOwnerCookie(
 ) {
   const scope = validateStudioId(studioId);
   const version = await currentStudioOwnerAccessVersion(scope);
+  setVerifiedStudioOwnerCookie(response, request, scope, expiresAt, version);
+}
+
+export function setVerifiedStudioOwnerCookie(
+  response: NextResponse, request: NextRequest, scope: string, expiresAt: number, version: string,
+) {
   const maxAge = Math.max(0, Math.min(lifetimeSeconds, Math.floor((expiresAt - Date.now()) / 1000)));
   response.cookies.set(cookieName(scope), signAccess({ kind: "studio-owner", studio: scope, version }, maxAge,expiresAt), {
     httpOnly: true,

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {registerParentImages, cleanupParentImages, expectedSource, mayRetireLeafImage} from '../production-image-retention.mjs';
+import {registerParentImages, cleanupParentImages, expectedSource, mayRetireLeafImage, observeRunningBuild, commitImageHistory, protectedImageHistory, canRetireSuccessfulImage, operatorSharedImages} from '../production-image-retention.mjs';
 const id = char => 'sha256:' + char.repeat(64);
 const source = 'a'.repeat(40);
 const layer = char => id(char);
@@ -78,4 +78,61 @@ test('leaf ancestors protected by Parent and modern layers, same-ID alias safe o
   assert.equal(mayRetireLeafImage({docker: f.docker, currentImages: [current.Id], tag: 'old:alias'}), true);
   current.RepoTags = ['old:alias']; assert.equal(mayRetireLeafImage({docker: f.docker, currentImages: [current.Id], tag: 'old:alias'}), false);
   current.RootFS = null; assert.equal(mayRetireLeafImage({docker: f.docker, currentImages: [current.Id], tag: 'old:alias'}), false);
+});
+const release = (productVersion, letter) => ({
+  productVersion, buildId: `${productVersion}-${letter.repeat(12)}`,
+  tag: `studiolink_web:${productVersion}-${letter.repeat(12)}`, id: `sha256:${letter.repeat(64)}`,
+});
+
+test('operator image history protects current, two preceding product versions and the exact last-good build', () => {
+  const a = release('1.0.8', 'a'), b = release('1.0.9', 'b'), c = release('1.0.10', 'c');
+  const d = release('1.0.10', 'd'), e = release('1.0.11', 'e'), f = release('1.0.11', 'f');
+  let receipt = {};
+  for (const [current, previous] of [[b, a], [c, b], [d, c], [e, d], [f, e], [f, f]]) {
+    receipt = commitImageHistory(receipt, current, previous);
+  }
+  assert.deepEqual(protectedImageHistory(receipt), [f, d, b, e]);
+  assert.equal(canRetireSuccessfulImage(receipt, a.tag, a.id), true);
+  assert.equal(canRetireSuccessfulImage(receipt, c.tag, c.id), true);
+  assert.equal(canRetireSuccessfulImage(receipt, e.tag, e.id), false);
+  assert.equal(canRetireSuccessfulImage(receipt, a.tag, b.id), false);
+  assert.equal(canRetireSuccessfulImage(receipt, 'studiolink_web:1.0.7-unknown', a.id), false);
+  assert.equal(canRetireSuccessfulImage(receipt, a.tag, a.id, new Set([a.tag])), false);
+  assert.equal(canRetireSuccessfulImage({...receipt, pendingImages:[a]}, a.tag, a.id), false);
+});
+
+test('operator history reads HTTP from the exact healthy Compose container and rejects mismatched builds', () => {
+  const image = release('1.0.10', 'a'), container = 'b'.repeat(64), scope = '/fixture/compose.yml';
+  const mock = ({id = image.id, tag = image.tag, productVersion = image.productVersion, buildId = image.buildId} = {}) => args => {
+    if (args[0] === 'compose') {assert.deepEqual(args, ['compose', '-f', scope, 'ps', '-q', 'web']); return container;}
+    if (args[0] === 'inspect') {assert.equal(args[1], container); return `${id}|${tag}|healthy`;}
+    assert.deepEqual(args.slice(0, 4), ['exec', container, 'node', '-e']);
+    return JSON.stringify({productVersion, buildId});
+  };
+  const read = docker => observeRunningBuild({docker, scope, tag:image.tag, id:image.id});
+  assert.deepEqual(read(mock()), image);
+  assert.throws(() => read(mock({id:release('1.0.10', 'b').id})), /identity/);
+  assert.throws(() => read(mock({tag:release('1.0.10', 'b').tag})), /identity/);
+  assert.throws(() => read(mock({buildId:release('1.0.10', 'b').buildId})), /build/);
+  assert.throws(() => read(mock({productVersion:'1.0.invalid'})), /product version/);
+});
+
+test('hundreds of successful same-version operator builds cannot evict the two prior product versions', () => {
+  const a = release('1.0.8', 'a'), b = release('1.0.9', 'b');
+  let receipt = commitImageHistory({}, b, a);
+  for (let index = 0; index < 258; index++) {
+    const buildId = `1.0.10-build${index}`;
+    receipt = commitImageHistory(receipt, {productVersion:'1.0.10', buildId, tag:`studiolink_web:${buildId}`, id:`sha256:${index.toString(16).padStart(64, '0')}`}, receipt.successfulVersions[0]);
+  }
+  assert.ok(receipt.successfulVersions.length <= 256);
+  assert.deepEqual(protectedImageHistory(receipt).map(item => item.buildId), ['1.0.10-build257', b.buildId, a.buildId, '1.0.10-build256']);
+});
+
+test('shared installer images publish exact surviving references and can never be retired by the operator', () => {
+  const shared = (version, letter) => ({...release(version, letter), tag:`castlink-easy-web:${letter.repeat(40)}`});
+  const [a,b,c,d,e,f] = ['a','b','c','d','e','f'].map((letter,index) => shared(`1.0.${index}`, letter));
+  let receipt = {pendingImages:[e], unqualifiedSharedImages:[f]};
+  for (const [current, previous] of [[b,a],[c,b],[d,c]]) receipt = commitImageHistory(receipt, current, previous);
+  assert.equal(canRetireSuccessfulImage(receipt, a.tag, a.id), false);
+  assert.deepEqual(operatorSharedImages(receipt), [d,c,b,e,f].map(({tag,id}) => ({tag,id})));
 });

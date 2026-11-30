@@ -19,6 +19,7 @@ import { isStudioOwner } from "../../../lib/studio-owner-access";
 import { defaultStudioId, mediaRoomName, validateStudioId } from "../../../lib/studio-scope";
 import { verifiedTransferAuthority } from "../../../lib/transfer-authority";
 import { guestConnectionRoutes } from "../../../lib/connection-route-config";
+import { readLocalStudioAssignment, reserveLocalStudioGrant, StudioActivityError } from "../../../lib/studio-activity-client";
 
 async function staffDisplayName(mediaRoom: string, identity: string, label: "Администратор" | "Модератор", requested: string) {
   if (requested.trim()) return requested.trim().slice(0,120);
@@ -178,7 +179,6 @@ export async function GET(request: NextRequest) {
   if (role === "guest" && typeof renewal?.metadata.admissionId === "string" && typeof renewal.metadata.admissionGeneration === "number") {
     Object.assign(metadata,{admissionId:renewal.metadata.admissionId,admissionGeneration:renewal.metadata.admissionGeneration});
   }
-  const token = new AccessToken(apiKey, apiSecret, { identity, name, ttl: studioRole && (roomAdmin || serverModerator || scopedModerator) ? "5m" : "2h", metadata: JSON.stringify(metadata) });
   const talkback = role === "talkback";
   const moderator = role === "studio-moderator";
   if (role === "guest") await loadPrivateTalkbackSessions();
@@ -192,8 +192,24 @@ export async function GET(request: NextRequest) {
   }
   const privateSources = privateSession ? (privateSession.originalPermission.canPublishSources?.length ? privateSession.originalPermission.canPublishSources : [TrackSource.CAMERA, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO]).filter((source: TrackSource) => source !== TrackSource.MICROPHONE) : undefined;
   const publishSources = privateSources || (moderator ? [TrackSource.MICROPHONE, TrackSource.CAMERA, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO] : talkback ? [TrackSource.MICROPHONE] : undefined);
-  token.addGrant({ roomJoin: true, room: mediaRoom,
-    ...(publishSources ? { canPublish: publishSources.length > 0 && privateSession?.originalPermission.canPublish !== false, canPublishSources: publishSources } : { canPublish: role === "studio-panel" || (role !== "output" && role !== "monitor" && role !== "studio-moderator" && role !== "talkback") }),
+  const canPublish = publishSources
+    ? publishSources.length > 0 && privateSession?.originalPermission.canPublish !== false
+    : role === "studio-panel" || (role !== "output" && role !== "monitor" && role !== "studio-moderator" && role !== "talkback");
+  let grant = null;
+  try {
+    if (canPublish) grant = await reserveLocalStudioGrant(studioId);
+    else if (role === "guest") grant = await readLocalStudioAssignment(studioId);
+  }
+  catch (error) {
+    const status = error instanceof StudioActivityError && error.status === 403 ? 403 : 503;
+    return NextResponse.json({ error: "Не удалось подтвердить право публикации на этой ноде" }, { status, headers: requestHeaders(reqId, { "Cache-Control": "no-store" }) });
+  }
+  const token = new AccessToken(apiKey, apiSecret, {
+    identity, name, ttl: studioRole && (roomAdmin || serverModerator || scopedModerator) ? "5m" : "2h",
+    metadata: JSON.stringify({ ...metadata, ...(grant ? { studioAssignmentRevision: grant.assignmentRevision } : {}) }),
+  });
+  token.addGrant({ roomJoin: true, room: mediaRoom, canPublish,
+    ...(publishSources ? { canPublishSources: publishSources } : {}),
     canSubscribe: talkback ? false : true,
     canPublishData: role !== "talkback" && role !== "output" && role !== "monitor",
     canUpdateOwnMetadata: false,
