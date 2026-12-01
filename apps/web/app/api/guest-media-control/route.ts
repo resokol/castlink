@@ -48,13 +48,18 @@ async function handle(request: NextRequest, body: Record<string, unknown>) {
     if (body.action === "read" && (entry.state || entry.command || entry.result)) return NextResponse.json({ offline: true, state: entry.state, command: entry.command, result: entry.result, connectionRoutes: guestConnectionRoutes() }, { headers: { "cache-control": "no-store" } });
     // A failed route join can still report its error over authenticated HTTPS.
     const pending = entry.command;
-    if (!report || !guestProof || typeof body.error !== "string" || !body.error || !pending || pending.id !== body.commandId || pending.expiresAt <= Date.now() || body.participantSid !== pending.participantSid) return NextResponse.json({ error: "Гость больше не подключён" }, { status: 409 });
+    if (!report || !guestProof || typeof body.error !== "string" || !body.error || !pending?.patch.connectionRoute || pending.id !== body.commandId || pending.expiresAt <= Date.now() || body.participantSid !== pending.participantSid) return NextResponse.json({ error: "Гость больше не подключён" }, { status: 409 });
     participant = { sid: pending.participantSid, metadata: JSON.stringify(guestProof) };
   }
   let metadata: Record<string, unknown>;
   try { metadata = JSON.parse(participant.metadata || "{}"); }
   catch { return new NextResponse(null, { status: 403 }); }
   if (!metadata || metadata.role !== "guest" || !scopeMatches(metadata, studioId)) return new NextResponse(null, { status: 403 });
+  // Only a route-change command can deliberately rejoin before its ACK.
+  if (entry.command && entry.command.participantSid !== participant.sid && !entry.command.patch.connectionRoute) {
+    entry.command = undefined;
+    entry.result = undefined;
+  }
   if (!guestProof || participant.sid !== entry.command?.participantSid || !body.error) {
     entry.touchedAt = Date.now();
     rememberGuestSessionSettings(studioId, record, identity, metadata);
@@ -66,7 +71,7 @@ async function handle(request: NextRequest, body: Record<string, unknown>) {
   if (!limit.ok) return NextResponse.json({ error: "Слишком много команд гостю" }, { status: 429, headers: rateLimitHeaders(limit) });
   if (report) {
     const state = parseGuestMediaSettingsState(body.state);
-    const failedOriginalSession = typeof body.error === "string" && !!body.error && typeof body.commandId === "string" && entry.command?.id === body.commandId && body.participantSid === entry.command.participantSid;
+    const failedOriginalSession = typeof body.error === "string" && !!body.error && typeof body.commandId === "string" && !!entry.command?.patch.connectionRoute && entry.command.id === body.commandId && body.participantSid === entry.command.participantSid;
     if (!state || body.participantSid !== participant.sid && !failedOriginalSession) return new NextResponse(null, { status: 409 });
     if (body.commandId !== undefined) {
       if (typeof body.commandId !== "string" || entry.command?.id !== body.commandId || entry.command.expiresAt <= Date.now()) return NextResponse.json({ error: "Команда уже устарела" }, { status: 409 });

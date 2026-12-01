@@ -33,6 +33,11 @@ RELEASE_DOWNLOADS = (RELEASE_DOWNLOAD, 'https://github.com/resokol/castlink-rele
 UPDATE_PREFS = '.castlink-updates.json'
 IMAGE_RECEIPT = '.castlink-image-ownership.json'
 STAGING_RECEIPT = '.castlink-staging.json'
+UPDATE_JOURNAL = '.castlink-update-journal.json'
+UPDATE_LASTGOOD = '.castlink-last-good.json'
+OPERATOR_IMAGE_RECEIPT = '.castlink-production-parent-images.json'
+OPERATOR_DEFAULT_ROOTS = (Path('/opt/studiolink'), Path('/opt/studiolink-production'))
+RUNTIME_FILES = ('postgres.env', 'web.env', 'livekit.json', 'Caddyfile', 'compose.json')
 IMAGE_TAG = re.compile(r'^castlink-easy-(web|postgres|livekit|caddy|turntls):[a-f0-9]{40}$')
 OWNED_IMAGE_STAGES = {'web-builder', 'web-runtime', 'turntls-builder', 'turntls-runtime'}
 UPDATE_TEXT = {
@@ -99,6 +104,7 @@ def read_recovery_code(source, lang):
 def recover_connection(folder, state, source, lang):
     try:
         with installation_lock(folder):
+            require_no_pending_update(folder)
             state = load_state(folder)
             if not state.get('completed'): raise ValueError('existing running installation required')
             code = read_recovery_code(source, lang)
@@ -163,10 +169,49 @@ def write_private(path, data):
     try:
         with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as handle:
             handle.write(data if isinstance(data, str) else json.dumps(data, indent=2) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, path)
         os.chmod(path, 0o600)
+        sync_directory(path.parent)
     finally:
         if tmp.exists(): tmp.unlink()
+
+
+def sync_directory(folder):
+    if os.name != 'posix': return
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+
+
+def require_no_pending_update(folder):
+    path = folder / UPDATE_JOURNAL
+    if path.exists() or path.is_symlink():
+        raise ValueError('Pending update: use resume-update or rollback-update; configuration and cleanup were not changed')
+
+
+def preserved_environment(folder):
+    """Validate one unambiguous backend without interpreting secret ENV values."""
+    path = folder / 'web.env'
+    if not path.exists() and not path.is_symlink(): return None, ''
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+        raise ValueError('Existing environment is not a bounded regular file')
+    text = path.read_bytes().decode('utf-8')
+    values = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'): continue
+        key = stripped.split('=', 1)[0].strip()
+        if key == 'CASTLINK_STORAGE_BACKEND' or key.startswith('export CASTLINK_STORAGE_BACKEND'):
+            if not line.startswith('CASTLINK_STORAGE_BACKEND=') or '\x00' in line:
+                raise ValueError('Ambiguous storage backend environment')
+            values.append(line.split('=', 1)[1])
+    if len(values) > 1: raise ValueError('Duplicate storage backend environment')
+    raw = values[0] if values else ''
+    if (raw or 'json').strip().lower() not in ('json', 'postgres'):
+        raise ValueError('Unsupported storage backend environment')
+    return text, raw
 
 
 def ipv4(value):
@@ -175,7 +220,7 @@ def ipv4(value):
 
 
 def version_key(value):
-    match = re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?', value or '')
+    match = re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?', value or '')
     if not match: return None
     parts = match[4].split('.') if match[4] else []
     if any(not p or (p.isdigit() and len(p) > 1 and p.startswith('0')) for p in parts): return None
@@ -330,10 +375,13 @@ def image_receipt(folder):
             if not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or not isinstance(entry.get('source'), str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', entry.get('id', '')) or not re.fullmatch(r'[a-f0-9]{40}', entry.get('source', '')) or entry.get('stage') not in OWNED_IMAGE_STAGES:
                 raise ValueError('Invalid parent image ownership entry')
         history = receipt.setdefault('successfulReleases', [])
-        if not isinstance(history, list) or len(history) > 2: raise ValueError('Invalid successful image history')
+        if not isinstance(history, list): raise ValueError('Invalid successful image history')
         for release in history:
             if not isinstance(release, dict) or not isinstance(release.get('commit'), str) or not re.fullmatch(r'[a-f0-9]{40}', release.get('commit', '')) or not isinstance(release.get('images'), dict) or any(not isinstance(tag, str) or not IMAGE_TAG.fullmatch(tag) for tag in release['images'].values()):
                 raise ValueError('Invalid successful image set')
+            if 'version' in release and (not isinstance(release['version'], str) or not version_key(release['version'])): raise ValueError('Invalid successful product version')
+        for entry in receipt['images']:
+            if 'version' in entry and (not isinstance(entry['version'], str) or not version_key(entry['version'])): raise ValueError('Invalid owned image product version')
         return receipt
     except FileNotFoundError: return {'schemaVersion': 1, 'images': [], 'parents': [], 'successfulReleases': []}
 
@@ -429,9 +477,47 @@ def remember_images(folder, release):
     write_private(folder / IMAGE_RECEIPT, receipt)
 
 
+def web_retained_images(record):
+    """Sibling evidence adds protection; known expired ownership adds none."""
+    def entries(value):
+        if not isinstance(value, list): raise ValueError('Invalid sibling web image inventory')
+        for item in value:
+            if (not isinstance(item, dict) or not isinstance(item.get('tag'), str) or not IMAGE_TAG.fullmatch(item['tag'])
+                    or not isinstance(item.get('id'), str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', item['id'])):
+                raise ValueError('Invalid sibling web image identity')
+        return value
+    protected = entries(record.get('current')) + entries(record.get('previous'))
+    owned = entries(record.get('owned'))
+    history = record.get('successfulVersions', [])
+    if not isinstance(history, list): raise ValueError('Invalid sibling web product history')
+    for release in history:
+        if (not isinstance(release, dict) or not version_key(release.get('version'))
+                or not isinstance(release.get('commit'), str) or not re.fullmatch(r'[a-f0-9]{40}', release['commit'])):
+            raise ValueError('Invalid sibling web product version')
+        images = entries(release.get('images'))
+        if not images or any(not item['tag'].endswith(':' + release['commit']) for item in images):
+            raise ValueError('Invalid sibling web successful images')
+        protected += images
+    provenance = record.get('imageVersions', [])
+    if not isinstance(provenance, list): raise ValueError('Invalid sibling web product provenance')
+    versions = {}
+    for item in entries(provenance):
+        version = version_key(item.get('version'))
+        if not version: raise ValueError('Invalid sibling web product provenance')
+        pair = (item['tag'], item['id'])
+        if pair in versions and versions[pair] != version: raise ValueError('Conflicting sibling web product provenance')
+        versions[pair] = version
+    current = version_key(history[0]['version']) if history else None
+    for item in owned:
+        version = versions.get((item['tag'], item['id']))
+        # Old receipts have no version evidence. Reloaded pending pairs have
+        # their provenance cleared and remain protected until healthy success.
+        if not version or not current or version > current: protected.append(item)
+    return protected
+
 def sibling_history_references(folder):
     """Read sibling rollback tags solely as protection, never deletion ownership."""
-    keep = set()
+    keep = last_good_references(folder) | operator_shared_references(folder)
     for name in [IMAGE_RECEIPT, '.castlink-owned.json', '.castlink-retention.json']:
         path = folder / name
         if not path.exists() and not path.is_symlink(): continue
@@ -443,24 +529,28 @@ def sibling_history_references(folder):
                 record = image_receipt(folder)
                 sets = [list(release['images'].values()) for release in record['successfulReleases']]
             elif name == '.castlink-retention.json' and all(key in record for key in ['current', 'previous', 'owned', 'directoryIdentity', 'daemonId']):
-                sets = []
-                for key in ['current', 'previous']:
-                    if not isinstance(record[key], list): raise ValueError('Invalid sibling image history')
-                    tags = []
-                    for entry in record[key]:
-                        if not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', entry['id']): raise ValueError('Invalid sibling image history')
-                        tags.append(entry.get('tag'))
-                    sets.append(tags)
+                sets = [[entry['tag'] for entry in web_retained_images(record)]]
             else:
                 if name == '.castlink-retention.json' and record.get('owner') != 'castlink-windows-retention-v1': raise ValueError('Unknown sibling image history')
                 history = record.get('successfulImageSets', [])
-                if not isinstance(history, list) or len(history) > 2 or not isinstance(record.get('images'), list): raise ValueError('Invalid sibling image history')
+                if not isinstance(history, list) or not isinstance(record.get('images'), list): raise ValueError('Invalid sibling image history')
                 sets = []
                 for release in history:
                     if not isinstance(release, dict) or not isinstance(release.get('commit'), str) or not re.fullmatch(r'[a-f0-9]{40}', release['commit']): raise ValueError('Invalid sibling image history')
                     tags = release.get('images')
                     if not isinstance(tags, list) or any(not isinstance(tag, str) or not tag.endswith(':' + release['commit']) for tag in tags): raise ValueError('Invalid sibling image history')
                     sets.append(tags)
+            # An interrupted sibling update can own loaded images before it
+            # has containers or a successful version. These are protection only.
+            if name != '.castlink-retention.json' or 'successfulImageSets' in record:
+                history = record.get('successfulReleases', record.get('successfulImageSets', []))
+                current = version_key(history[0].get('version')) if history else None
+                staged = []
+                for entry in record.get('images', []):
+                    if not isinstance(entry, dict): raise ValueError('Invalid sibling staged image')
+                    if 'version' in entry and not version_key(entry['version']): raise ValueError('Invalid sibling product version')
+                    if not entry.get('version') or not current or version_key(entry['version']) > current: staged.append(entry.get('tag'))
+                sets.append(staged)
             for tags in sets:
                 if any(not isinstance(tag, str) or not IMAGE_TAG.fullmatch(tag) for tag in tags): raise ValueError('Invalid sibling image history')
                 keep.update(tags)
@@ -469,14 +559,46 @@ def sibling_history_references(folder):
     return keep
 
 
+def operator_shared_references(folder):
+    """Operator history grants protection only; legacy/unknown data fails closed."""
+    path = folder / OPERATOR_IMAGE_RECEIPT
+    if not path.exists() and not path.is_symlink(): return set()
+    try:
+        if folder.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
+            raise ValueError()
+        record = json.loads(path.read_text(encoding='utf-8'))
+        entries = record.get('sharedImages')
+        if record.get('schemaVersion') != 1 or not isinstance(entries, list): raise ValueError()
+        keep = set()
+        for entry in entries:
+            if (not isinstance(entry, dict) or set(entry) != {'tag', 'id'} or
+                    not isinstance(entry['tag'], str) or not re.fullmatch(r'castlink-easy-web:[a-f0-9]{40}', entry['tag']) or
+                    not isinstance(entry['id'], str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', entry['id'])):
+                raise ValueError()
+            keep.add(entry['tag'])
+            keep.add(entry['id'])
+        return keep
+    except (ValueError, OSError, TypeError, AttributeError):
+        raise ValueError('Cannot verify operator shared-image history; cleanup deferred') from None
+
+
 def cleanup_images(folder, state):
     receipt = image_receipt(folder)
     keep = set(state['release']['images'].values())
+    keep.update(last_good_references(folder))
+    keep.update(operator_shared_references(folder))
     for release in receipt['successfulReleases']: keep.update(release['images'].values())
+    current_version = version_key(state['release'].get('version'))
+    # Only healthy successful releases supply version provenance. An image with
+    # no such provenance may be an interrupted or future staged update.
+    keep.update(entry['tag'] for entry in receipt['images']
+                if not entry.get('version') or not current_version or version_key(entry['version']) > current_version)
     # Snapshot sibling current and successful rollback references before any
     # Docker deletion, including installations with no remaining containers.
-    evidence = [IMAGE_RECEIPT, '.castlink-owned.json', '.castlink-retention.json', 'compose.json', 'compose.yml', 'compose.yaml']
+    evidence = [IMAGE_RECEIPT, '.castlink-owned.json', '.castlink-retention.json', OPERATOR_IMAGE_RECEIPT, 'compose.json', 'compose.yml', 'compose.yaml']
     siblings = {path.parent for name in evidence for path in folder.parent.glob('*/' + name)}
+    siblings.update(root for root in OPERATOR_DEFAULT_ROOTS
+                    if (root / OPERATOR_IMAGE_RECEIPT).exists() or (root / OPERATOR_IMAGE_RECEIPT).is_symlink())
     for sibling in siblings:
         if sibling == folder: continue
         keep.update(sibling_history_references(sibling))
@@ -524,6 +646,8 @@ def cleanup_images(folder, state):
 SYSTEMD_UNITS = Path('/etc/systemd/system')
 RETENTION_DIR = '.castlink-retention'
 DOCKER_BINDING = None
+UPDATE_ENDPOINT = None
+UPDATE_IDENTITY = None
 
 
 def systemctl(args):
@@ -533,6 +657,10 @@ def systemctl(args):
 
 
 def docker_identity():
+    if UPDATE_IDENTITY is not None:
+        daemon = docker(['info', '--format', '{{.ID}}'], timeout=30).strip()
+        if not daemon or '\n' in daemon: raise ValueError('Invalid Docker daemon identity')
+        return {**UPDATE_IDENTITY, 'daemon': daemon}
     context = docker(['context', 'show'], timeout=30).strip()
     if not context or '\n' in context: raise ValueError('Invalid Docker context')
     endpoint = docker(['context', 'inspect', context, '--format', '{{.Endpoints.docker.Host}}'], timeout=30).strip()
@@ -605,6 +733,22 @@ def register_cleanup(folder, state):
     systemctl(['enable', '--now', name + '.timer'])
 
 
+def refresh_existing_cleanup(folder, state):
+    root = folder / RETENTION_DIR
+    if not root.exists() and not root.is_symlink(): return
+    config = retention_config(folder, state)
+    helper = root / 'linux-compose-setup.py'
+    current_code = Path(__file__).read_text(encoding='utf-8')
+    known_current = hashlib.sha256(current_code.encode()).hexdigest()
+    if helper.is_symlink() or not helper.is_file() or digest(helper) not in (config['helperSha256'], known_current):
+        raise ValueError('Existing retention helper ownership mismatch')
+    # The operation lock excludes a scheduler already running old code. During
+    # either atomic replacement, mismatched code/receipt hashes fail closed.
+    write_private(helper, current_code)
+    config['helperSha256'] = digest(helper)
+    write_private(root / 'owner.json', config)
+
+
 def unregister_cleanup(folder, state):
     name, units = retention_units(folder, state)
     root = folder / RETENTION_DIR
@@ -652,6 +796,7 @@ def require_active_docker(endpoint):
 
 def scheduled_cleanup(folder, state, lang):
     global DOCKER_BINDING
+    require_no_pending_update(folder)
     config = retention_config(folder, state)
     helper = folder / RETENTION_DIR / 'linux-compose-setup.py'
     if helper.is_symlink() or digest(helper) != config['helperSha256']: raise ValueError('Retention helper ownership mismatch')
@@ -669,9 +814,24 @@ def remember_successful_release(folder, release):
     # History protects tags only. It never grants deletion ownership to a tag
     # that was not recorded by the verified package loader.
     successful = {'commit': release['commit'], 'images': dict(release['images'])}
+    current = version_key(release.get('version'))
+    if release.get('version') is not None:
+        if not current: raise ValueError('Invalid successful product version')
+        successful['version'] = release['version']
     history = receipt['successfulReleases']
-    if history and history[0] == successful: return
-    receipt['successfulReleases'] = [successful] + [r for r in history if r['commit'] != successful['commit']][:1]
+    candidates = [successful] + [r for r in history if r['commit'] != successful['commit']]
+    lower = sorted({version_key(r.get('version')) for r in candidates
+                    if version_key(r.get('version')) and current and version_key(r['version']) < current}, reverse=True)[:2]
+    retained, seen = [], set()
+    for item in candidates:
+        key = version_key(item.get('version'))
+        if key and current:
+            if key in seen or (key < current and key not in lower): continue
+            seen.add(key)
+        retained.append(item)
+    receipt['successfulReleases'] = retained
+    for entry in receipt['images']:
+        if current and entry['tag'] in successful['images'].values(): entry['version'] = release['version']
     write_private(folder / IMAGE_RECEIPT, receipt)
 
 
@@ -688,6 +848,7 @@ def finish_retention(folder, state, lang):
 
 def cleanup_installation(folder, state, lang):
     try:
+        require_no_pending_update(folder)
         cleanup_images(folder, state)
         cleanup_legacy_backups(folder, state)
         cleanup_staging(folder, state)
@@ -725,44 +886,402 @@ def cleanup_staging(folder, state):
 
 
 def cleanup_legacy_backups(folder, state):
-    root = folder / 'backups'
-    if not root.is_dir() or root.is_symlink(): return
-    expected = {STATE, 'secrets.json', 'compose.json', 'postgres.env', 'web.env', 'livekit.json', 'Caddyfile', 'postgres.dump', 'web-data.tar'}
-    verified = []
-    for target in root.iterdir():
-        if target.is_symlink() or not target.is_dir() or not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{8}', target.name): continue
-        try:
-            files = list(target.iterdir())
-            if {file.name for file in files} != expected | {'SHA256SUMS'} or any(file.is_symlink() or not file.is_file() for file in files): continue
-            if (target / STATE).stat().st_size > 1024 * 1024 or (target / 'SHA256SUMS').stat().st_size > 8192: continue
-            previous = json.loads((target / STATE).read_text(encoding='utf-8'))
-            if previous.get('owner') != OWNER or previous.get('installationId') != state['installationId']: continue
-            checks = {}
-            for line in (target / 'SHA256SUMS').read_text(encoding='utf-8').splitlines():
-                match = re.fullmatch(r'([a-f0-9]{64})  ([A-Za-z0-9._-]+)', line)
-                if not match or match[2] in checks: raise ValueError('Invalid retained backup checksums')
-                checks[match[2]] = match[1]
-            if set(checks) != expected or any(digest(target / name) != value for name, value in checks.items()): continue
-            verified.append(target)
-        except (ValueError, OSError, KeyError, TypeError): continue
-    # Validate all candidates before deleting anything; a damaged new copy never
-    # displaces the latest intact copy. Unknown/manual copies are not ours.
-    for target in sorted(verified, key=lambda p: p.name, reverse=True)[1:]:
-        for file in target.iterdir(): file.unlink()
-        target.rmdir()
+    # Historical archives have no creation/ownership receipt. A manual copy has
+    # the same UUID, filename pattern and valid hashes; those prove integrity,
+    # not permission to delete. Standalone does not create automatic backups.
+    return
 
 
+@contextmanager
+def bound_update_docker():
+    global UPDATE_ENDPOINT, UPDATE_IDENTITY
+    previous = UPDATE_ENDPOINT, UPDATE_IDENTITY
+    identity = docker_identity()
+    UPDATE_ENDPOINT = identity['endpoint']
+    UPDATE_IDENTITY = identity
+    try: yield
+    finally: UPDATE_ENDPOINT, UPDATE_IDENTITY = previous
+
+
+@bound_update_docker()
 def apply_update(folder, state, package, release, lang):
-    # Previous ownership comes only from persisted verified loads. Observing a
-    # current tag again could adopt an externally repointed foreign image.
-    if state.get('completed'): remember_successful_release(folder, state['release'])
+    require_no_pending_update(folder)
+    if state.get('completed') is not True: raise ValueError('Finish the existing installation before updating')
+    preserved_environment(folder)
+    previous = runtime_snapshot(folder, state)
+    proposed = candidate_runtime(previous, release)
+    binding = docker_identity()
+    old_images = verified_local_images(folder, state['release'])
+    verify_running_scope(folder, state, old_images)
+    remember_successful_release(folder, state['release'])
     load_images(package, release)
     remember_images(folder, release)
-    render(folder, state, release)
-    state['release'] = release; state['completed'] = False; write_private(folder / STATE, state)
-    compose(folder, state, ['up', '-d', '--wait', '--wait-timeout', '180'])
-    complete(folder, state)
+    new_images = verified_local_images(folder, release)
+    if old_images['postgres'] != new_images['postgres']:
+        raise ValueError('PostgreSQL image changes require a separately verified migration procedure')
+    old_contract = image_schema_contract(old_images['web'])
+    new_contract = image_schema_contract(new_images['web'])
+    if old_contract != new_contract: raise ValueError('Database migration contract changed; automatic update and rollback are not permitted')
+    journal = {'schemaVersion': 1, 'owner': OWNER, 'installationId': state['installationId'],
+        'project': state['project'], 'stateDirectory': str(folder.resolve()), 'stage': 'prepared', 'candidateMayHaveRun': False,
+        'previous': previous, 'candidate': proposed, 'docker': binding,
+        'previousImages': old_images, 'candidateImages': new_images, 'schemaContract': old_contract,
+        'secretsSha256': digest(folder / 'secrets.json')}
+    refresh_existing_cleanup(folder, state)
+    write_private(folder / UPDATE_JOURNAL, journal)
+    resume_update(folder, state, lang)
+
+
+def candidate_runtime(previous, release):
+    proposed = json.loads(json.dumps(previous))
+    configuration = json.loads(proposed['files']['compose.json']['text'])
+    services = configuration.get('services', {})
+    required = {'web', 'postgres', 'livekit', 'caddy'}
+    if not required <= set(services) or set(services) - required - {'presentation-converter'}:
+        raise ValueError('Unsupported installed service configuration; reconcile before updating')
+    for name, service in services.items():
+        image_name = 'web' if name == 'presentation-converter' else name
+        if service.get('image') != previous['state']['release']['images'].get(image_name):
+            raise ValueError('Installed service image differs from last-good release')
+        if name == 'presentation-converter' and (service.get('network_mode') != 'none' or
+                service.get('command') != ['python3', '/app/scripts/presentation-converter/server.py']):
+            raise ValueError('Unsupported converter configuration')
+        service['image'] = release['images'][image_name]
+    text = json.dumps(configuration, indent=2) + '\n'
+    proposed['files']['compose.json'] = {'text': text, 'sha256': hashlib.sha256(text.encode()).hexdigest()}
+    proposed['state'].update(release=release, completed=False)
+    return proposed
+
+
+def runtime_snapshot(folder, state):
+    files = {}
+    for name in RUNTIME_FILES:
+        path = folder / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+            raise ValueError('Runtime configuration is not a bounded regular file')
+        value = path.read_bytes().decode('utf-8')
+        files[name] = {'text': value, 'sha256': hashlib.sha256(value.encode()).hexdigest()}
+    return {'state': json.loads(json.dumps(state)), 'files': files}
+
+
+def verified_local_images(folder, release):
+    owned = {item['tag']: item['id'] for item in image_receipt(folder)['images']}
+    identities = {}
+    for name, tag in release['images'].items():
+        expected = owned.get(tag)
+        if not expected: raise ValueError('Installed release image ownership is missing')
+        actual = docker(['image', 'inspect', '--format', '{{.Id}}', tag]).strip()
+        if actual != expected: raise ValueError('Installed release image identity changed')
+        identities[name] = actual
+    return identities
+
+
+def verify_running_scope(folder, state, images):
+    text, raw = preserved_environment(folder)
+    expected = {}
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'): continue
+        if '=' not in line: raise ValueError('Ambiguous installed environment')
+        key, value = line.split('=', 1)
+        if not re.fullmatch('[A-Za-z_][A-Za-z0-9_]*', key) or key in expected:
+            raise ValueError('Ambiguous installed environment')
+        if key != 'CASTLINK_STORAGE_BACKEND' and (value != value.strip() or any(c in value for c in ('$', '"', "'", '\\', '\x00'))):
+            raise ValueError('Environment requires explicit operator reconciliation before update')
+        expected[key] = value
+    project = state['project']
+    ids = docker(['ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project,
+        '--filter', 'label=com.docker.compose.service=web']).split()
+    if len(ids) != 1: raise ValueError('One existing installation web container is required for scope verification')
+    observed = json.loads(docker(['inspect', ids[0]]))
+    if len(observed) != 1: raise ValueError('Cannot verify existing web container')
+    container = observed[0]; labels = container.get('Config', {}).get('Labels', {})
+    if (labels.get('com.docker.compose.project') != project or labels.get('com.docker.compose.service') != 'web' or
+            container.get('Image') != images['web']): raise ValueError('Existing web container identity differs from last-good release')
+    actual = {}
+    for line in container['Config']['Env']:
+        key, value = line.split('=', 1)
+        if key in actual: raise ValueError('Ambiguous effective container environment')
+        actual[key] = value
+    normalize = lambda value: (value or 'json').strip().lower()
+    if normalize(actual.get('CASTLINK_STORAGE_BACKEND', '')) != normalize(raw):
+        raise ValueError('Configured and effective storage backends differ; reconcile explicitly before updating')
+    if actual.get('CASTLINK_STORAGE_BACKEND', '') not in (raw, raw.strip()):
+        raise ValueError('Configured and effective backend spellings differ; reconcile explicitly before updating')
+    for key in ('STUDIOLINK_INSTALLATION_ID', 'STUDIOLINK_DATA_DIR', 'STUDIOLINK_ROOMS_FILE', 'STUDIOLINK_DEFAULT_STUDIO_ID',
+                'DATABASE_URL', 'CASTLINK_CONTROL_PLANE_DATABASE_URL',
+                'CASTLINK_CONTROL_PLANE_URL', 'CASTLINK_ENFORCE_NODE_ADMISSION', 'CASTLINK_NODE_ID'):
+        if actual.get(key, '') != expected.get(key, ''): raise ValueError('Configured and effective installation scope differ')
+    if expected.get('STUDIOLINK_INSTALLATION_ID') != state['installationId'] or expected.get('STUDIOLINK_DATA_DIR') != '/data':
+        raise ValueError('Configured storage scope differs from installation')
+    mounts = [item for item in container.get('Mounts', []) if item.get('Destination') == '/data']
+    if len(mounts) != 1 or mounts[0].get('Type') != 'volume' or mounts[0].get('Name') != project + '_web-data':
+        raise ValueError('Effective data mount differs from installation')
+    rooms = expected.get('STUDIOLINK_ROOMS_FILE', '')
+    if rooms and (not rooms.startswith('/data/') or '..' in Path(rooms).parts or '\\' in rooms or Path(rooms).name in ('', '.')):
+        raise ValueError('Room storage path is outside the verified data volume')
+    allowed = {'/data': project + '_web-data', '/run/castlink-converter': project + '_converter-socket'}
+    seen = set()
+    for mount in container.get('Mounts', []):
+        destination = mount.get('Destination')
+        if (destination in seen or destination not in allowed or mount.get('Type') != 'volume' or
+                mount.get('Name') != allowed[destination]):
+            raise ValueError('Existing web container has unsupported data mounts')
+        seen.add(destination)
+
+
+SCHEMA_CONTRACT_JS = r"""
+const fs=require('node:fs'),crypto=require('node:crypto');
+try{
+const paths=['scripts/setup-database-v1.mjs','scripts/setup-database-schema.mjs','scripts/postgres-migrate.mjs'];
+for(const dir of ['infrastructure/postgres','infrastructure/control-plane'])
+ for(const name of fs.readdirSync(dir).filter(n=>/^\d.*\.sql$/.test(n)).sort())paths.push(dir+'/'+name);
+const h=crypto.createHash('sha256');for(const p of paths){h.update(p+'\0');h.update(fs.readFileSync(p));h.update('\0');}
+console.log(JSON.stringify({schemaVersion:1,sha256:h.digest('hex')}));
+}catch{process.exitCode=3;}
+"""
+
+
+def image_schema_contract(image):
+    result = json.loads(docker(['run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--entrypoint', 'node',
+        image, '-e', SCHEMA_CONTRACT_JS], timeout=60))
+    if not isinstance(result, dict) or result.get('schemaVersion') != 1 or not re.fullmatch('[a-f0-9]{64}', result.get('sha256', '')):
+        raise ValueError('Unverifiable database migration contract')
+    return result['sha256']
+
+
+SCHEMA_RECEIPT_JS = r"""
+(async()=>{let pool;try{
+const {createRequire}=await import('node:module'),require=createRequire('/app/apps/web/package.json');
+const {schema,scripts,contentHash}=await import('/app/scripts/setup-database-v1.mjs');
+await scripts();pool=new (require('pg').Pool)({connectionString:process.env.DATABASE_URL,max:1,connectionTimeoutMillis:5000,statement_timeout:10000});
+const c=await pool.connect();try{await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await schema(c);
+const r=await c.query('SELECT installation_id,content_hash,migrations_verified,seed_verified FROM public.castlink_setup_bootstrap WHERE singleton=true');
+if(r.rows.length!==1||r.rows[0].installation_id!==process.env.STUDIOLINK_INSTALLATION_ID||r.rows[0].content_hash!==contentHash||!r.rows[0].migrations_verified||!r.rows[0].seed_verified)throw Error();
+await c.query('COMMIT');console.log(JSON.stringify({schemaVersion:1,installationId:process.env.STUDIOLINK_INSTALLATION_ID,contentHash}));
+}finally{c.release();}
+}catch{process.exitCode=3;}finally{if(pool)await pool.end();}})();
+"""
+
+
+def update_probe(folder, state, image, arguments, raw_backend):
+    # Only the verified existing installation network and volume may be used.
+    configuration = json.loads((folder / 'compose.json').read_text())
+    project = state['project']; volume = project + '_web-data'; network = project + '_default'
+    if (configuration.get('name') != project or
+            configuration.get('volumes', {}).get('web-data', {}).get('name') != volume or
+            configuration.get('services', {}).get('web', {}).get('env_file') != ['web.env']):
+        raise ValueError('Update probe configuration scope mismatch')
+    for kind, name, label in [('network', network, 'network'), ('volume', volume, 'volume')]:
+        obj = json.loads(docker([kind, 'inspect', name]))
+        expected = 'default' if kind == 'network' else 'web-data'
+        if (len(obj) != 1 or obj[0].get('Name') != name or
+                obj[0].get('Labels', {}).get('com.docker.compose.project') != project or
+                obj[0].get('Labels', {}).get('com.docker.compose.' + label) != expected):
+            raise ValueError('Update probe resource ownership mismatch')
+    return docker(['run', '--rm', '--pull', 'never', '--read-only', '--cap-drop', 'ALL',
+        '--security-opt', 'no-new-privileges:true', '--network', network,
+        '--mount', 'type=volume,src=' + volume + ',dst=/data,readonly',
+        '--env-file', str(folder / 'web.env'), '--env', 'CASTLINK_STORAGE_BACKEND=' + raw_backend,
+        '--entrypoint', 'node', image, *arguments], folder=folder, timeout=90)
+
+
+def schema_receipt(folder, state, image):
+    _, backend = preserved_environment(folder)
+    result = json.loads(update_probe(folder, state, image, ['-e', SCHEMA_RECEIPT_JS], backend))
+    if (not isinstance(result, dict) or result.get('schemaVersion') != 1 or result.get('installationId') != state['installationId'] or
+            not re.fullmatch('[a-f0-9]{64}', result.get('contentHash', ''))):
+        raise ValueError('Update schema receipt is invalid')
+    return result
+
+
+def check_update_storage(folder, state, image):
+    _, raw = preserved_environment(folder)
+    if (raw or 'json').strip().lower() != 'postgres': return
+    result = json.loads(update_probe(folder, state, image,
+        ['/app/scripts/storage-inventory.mjs', '--check-update'], raw))
+    if result != {'schemaVersion': 1, 'installationId': state['installationId'], 'policy': 'safe'}:
+        raise ValueError('Storage update policy did not approve this installation')
+
+
+def read_update_journal(folder, state, filename=UPDATE_JOURNAL):
+    path = folder / filename
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
+        raise ValueError('Update journal is missing or unsafe')
+    try:
+        value = json.loads(path.read_text())
+        if 'candidateMayHaveRun' in value and type(value['candidateMayHaveRun']) is not bool: raise ValueError()
+        if (value['schemaVersion'] != 1 or value['owner'] != OWNER or
+                value['installationId'] != state['installationId'] or value['project'] != state['project'] or
+                value['stateDirectory'] != str(folder.resolve()) or value['secretsSha256'] != digest(folder / 'secrets.json') or
+                value['stage'] not in ('prepared', 'quiescing', 'quiesced', 'applying', 'verifying', 'committed', 'rolling-back')):
+            raise ValueError()
+        for key in ('previous', 'candidate'):
+            snapshot = value[key]; saved = snapshot['state']
+            if saved['installationId'] != state['installationId'] or saved['project'] != state['project'] or saved['owner'] != OWNER:
+                raise ValueError()
+            validate_config(saved)
+            if set(snapshot['files']) != set(RUNTIME_FILES): raise ValueError()
+            for entry in snapshot['files'].values():
+                if hashlib.sha256(entry['text'].encode()).hexdigest() != entry['sha256']: raise ValueError()
+        for name in RUNTIME_FILES:
+            path = folder / name
+            if path.is_symlink() or not path.is_file() or digest(path) not in {
+                    value[key]['files'][name]['sha256'] for key in ('previous', 'candidate')}:
+                raise ValueError()
+        if state['release'] not in (value['previous']['state']['release'], value['candidate']['state']['release']): raise ValueError()
+        if docker_identity() != value['docker']: raise ValueError()
+        for key, images in [('previous', 'previousImages'), ('candidate', 'candidateImages')]:
+            if verified_local_images(folder, value[key]['state']['release']) != value[images]: raise ValueError()
+        return value
+    except (KeyError, TypeError, AttributeError, json.JSONDecodeError, ValueError):
+        raise ValueError('Update journal or installation evidence changed; manual inspection required') from None
+
+
+def journal_stage(folder, journal, stage):
+    if journal.get('stage') in ('applying', 'verifying', 'committed') or stage in ('applying', 'verifying', 'committed'):
+        journal['candidateMayHaveRun'] = True
+    journal['stage'] = stage
+    write_private(folder / UPDATE_JOURNAL, journal)
+
+
+def restore_runtime(folder, snapshot):
+    for name in RUNTIME_FILES: write_private(folder / name, snapshot['files'][name]['text'])
+
+
+def quiesce_update(folder, journal):
+    # A reboot after `stop` preserves Docker's manually-stopped service state.
+    journal_stage(folder, journal, 'quiescing')
+    compose(folder, journal['previous']['state'], ['stop', 'caddy', 'web', 'presentation-converter', 'livekit'])
+    journal_stage(folder, journal, 'quiesced')
+
+
+def finish_update_journal(folder, state, lang):
+    # The pointer is committed before journal removal; interruption is replayable.
+    journal = json.loads((folder / UPDATE_JOURNAL).read_text())
+    if journal['stage'] == 'committed': write_private(folder / UPDATE_LASTGOOD, journal)
+    (folder / UPDATE_JOURNAL).unlink()
+    sync_directory(folder)
     finish_retention(folder, state, lang)
+
+
+@bound_update_docker()
+def resume_update(folder, state, lang):
+    journal = read_update_journal(folder, state)
+    if journal['stage'] == 'rolling-back': raise ValueError('Rollback is pending; use rollback-update')
+    if journal['stage'] == 'committed':
+        compose(folder, journal['candidate']['state'], ['up', '-d', '--pull', 'never', '--wait', '--wait-timeout', '180'])
+        probe_origin(folder, journal['candidate']['state'])
+        state.update(journal['candidate']['state'])
+        state['completed'] = True
+        write_private(folder / STATE, state)
+        finish_update_journal(folder, state, lang)
+        return
+    candidate = journal['candidate']['state']
+    quiesce_update(folder, journal)
+    # Restore a coherent previous configuration even after a partially applied set.
+    restore_runtime(folder, journal['previous'])
+    compose(folder, journal['previous']['state'], ['up', '-d', '--no-deps', '--pull', 'never', '--wait', '--wait-timeout', '180', 'postgres'])
+    receipt = schema_receipt(folder, journal['previous']['state'], journal['candidateImages']['web'])
+    if journal.get('schemaReceipt') and receipt != journal['schemaReceipt']:
+        raise ValueError('Observed schema differs from update receipt')
+    journal['schemaReceipt'] = receipt
+    check_update_storage(folder, candidate, journal['candidateImages']['web'])
+    journal_stage(folder, journal, 'applying')
+    restore_runtime(folder, journal['candidate'])
+    compose(folder, candidate, ['up', '-d', '--pull', 'never', '--wait', '--wait-timeout', '180'])
+    journal_stage(folder, journal, 'verifying')
+    complete(folder, candidate, persist=False)
+    if schema_receipt(folder, candidate, journal['candidateImages']['web']) != receipt:
+        raise ValueError('Candidate changed the verified database schema')
+    journal['candidate']['state'] = candidate
+    journal_stage(folder, journal, 'committed')
+    write_private(folder / STATE, candidate)
+    state.clear(); state.update(candidate)
+    finish_update_journal(folder, state, lang)
+
+
+@bound_update_docker()
+def rollback_update(folder, state, lang):
+    if not (folder / UPDATE_JOURNAL).exists() and not (folder / UPDATE_JOURNAL).is_symlink():
+        saved = read_update_journal(folder, state, UPDATE_LASTGOOD)
+        if saved['stage'] != 'committed' or state['release'] != saved['candidate']['state']['release']:
+            raise ValueError('No last-good rollback matches the current release')
+        require_alias_rollback_contract(saved)
+        refresh_existing_cleanup(folder, state)
+        journal_stage(folder, saved, 'rolling-back')
+        journal = saved
+    else:
+        journal = read_update_journal(folder, state)
+        require_alias_rollback_contract(journal)
+    if journal['stage'] == 'committed': raise ValueError('Update already committed; resume-update completes housekeeping')
+    previous = journal['previous']['state']
+    journal_stage(folder, journal, 'rolling-back')
+    compose(folder, previous, ['stop', 'caddy', 'web', 'presentation-converter', 'livekit'])
+    restore_runtime(folder, journal['previous'])
+    compose(folder, previous, ['up', '-d', '--no-deps', '--pull', 'never', '--wait', '--wait-timeout', '180', 'postgres'])
+    receipt = schema_receipt(folder, previous, journal['previousImages']['web'])
+    if journal.get('schemaReceipt') and receipt != journal['schemaReceipt']:
+        raise ValueError('Schema compatibility is unproven; rollback refused without restoring data')
+    compose(folder, previous, ['up', '-d', '--pull', 'never', '--wait', '--wait-timeout', '180'])
+    probe_origin(folder, previous)
+    write_private(folder / STATE, previous)
+    state.clear(); state.update(previous)
+    finish_update_journal(folder, state, lang)
+
+
+STORAGE_CONTRACT_JS = r"""
+(async()=>{try{
+const fs=require('node:fs'),crypto=require('node:crypto'),file='/app/scripts/storage-backend.mjs';
+const {storageBackend}=await import(file);
+for(const [input,want] of [['','json'],['json','json'],['postgres','postgres'],['POSTGRES','postgres'],[' Postgres ','postgres']])
+ if(storageBackend(input)!==want)throw Error();
+for(const input of [' ','unknown']){let refused=false;try{storageBackend(input);}catch{refused=true;}if(!refused)throw Error();}
+console.log(JSON.stringify({schemaVersion:1,sha256:crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')}));
+}catch{console.log(JSON.stringify({schemaVersion:1,sha256:null}));}})();
+"""
+
+
+def image_storage_contract(image):
+    result = json.loads(docker(['run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--entrypoint', 'node',
+        image, '-e', STORAGE_CONTRACT_JS], timeout=60))
+    if (not isinstance(result, dict) or result.get('schemaVersion') != 1 or
+            not isinstance(result.get('sha256'), str) or not re.fullmatch('[a-f0-9]{64}', result['sha256'])):
+        return None
+    return result['sha256']
+
+
+def require_alias_rollback_contract(journal):
+    env = journal['previous']['files']['web.env']['text']
+    values = [line.split('=', 1)[1] for line in env.splitlines() if line.startswith('CASTLINK_STORAGE_BACKEND=')]
+    raw = values[0] if values else ''
+    if raw == 'postgres' or (raw or 'json').strip().lower() != 'postgres': return
+    activated = (journal['stage'] in ('applying', 'verifying', 'committed') or
+                 journal.get('candidateMayHaveRun', journal['stage'] not in ('prepared', 'quiescing', 'quiesced')))
+    if activated is False: return
+    try:
+        old = image_storage_contract(journal['previousImages']['web'])
+        new = image_storage_contract(journal['candidateImages']['web'])
+        if old and old == new: return
+    except (ValueError, OSError, TypeError): pass
+    raise ValueError('Rollback refused: the aliased PostgreSQL backend requires identical verified shared storage normalizers; current runtime was not changed')
+
+
+def last_good_references(folder):
+    path = folder / UPDATE_LASTGOOD
+    if not path.exists() and not path.is_symlink(): return set()
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 16 * 1024 * 1024: raise ValueError()
+        saved = json.loads(path.read_text())
+        if saved['owner'] != OWNER or saved['schemaVersion'] != 1 or saved['stateDirectory'] != str(folder.resolve()): raise ValueError()
+        previous = saved['previous']['state']
+        if previous['installationId'] != saved['installationId']: raise ValueError()
+        tags = set(previous['release']['images'].values())
+        if any(not IMAGE_TAG.fullmatch(tag) for tag in tags): raise ValueError()
+        return tags
+    except (ValueError, OSError, KeyError, TypeError):
+        raise ValueError('Cannot verify last-good image protection; cleanup deferred') from None
 
 
 @contextmanager
@@ -908,7 +1427,9 @@ def caddy_config(state):
 
 
 def render(folder, state, release):
+    require_no_pending_update(folder)
     validate_config(state)
+    existing_env, _ = preserved_environment(folder)
     creation_hash = preserve_creation_password_hash(folder, state)
     c = json.loads((folder / 'secrets.json').read_text(encoding='utf-8')); n = state['network']
     pg = {'POSTGRES_USER': 'castlink', 'POSTGRES_DB': 'castlink', 'POSTGRES_PASSWORD': c['password']}
@@ -922,8 +1443,10 @@ def render(folder, state, release):
            'CASTLINK_NODE_SECRET': c['nodeSecret'], 'CASTLINK_NODE_TYPE': 'self-hosted', 'CASTLINK_ENFORCE_NODE_ADMISSION': '1',
            'CASTLINK_LICENSE_ENFORCE': '0', 'CASTLINK_CONTROL_PLANE_URL': '', 'CASTLINK_LICENSE_SERVICE_URL': '',
            'STUDIOLINK_TRANSFER_ORIGIN': n['publicOrigin'], 'STUDIOLINK_TRANSFER_SERVER_ID': state['nodeId']}
+    env.update(CASTLINK_TURN_ENDPOINT_HOST=n['mediaIp'], CASTLINK_TURN_UDP_PORT=str(n['turnUdpPort']))
     if creation_hash: env['ROOM_CREATION_PASSWORD_SHA256'] = creation_hash
     for filename, values in [('postgres.env', pg), ('web.env', env)]:
+        if filename == 'web.env' and existing_env is not None: continue
         write_private(folder / filename, ''.join(k + '=' + v + '\n' for k, v in values.items()))
     lk = {'port': 7880, 'log_level': 'info', 'rtc': {'tcp_port': n['iceTcpPort'], 'udp_port': n['iceUdpPort'],
           'use_external_ip': False, 'node_ip': n['mediaIp'], 'enable_loopback_candidate': ipv4(n['mediaIp']).is_loopback},
@@ -993,6 +1516,10 @@ def docker(args, folder=None, stdin=None, output=None, timeout=None):
             environment.pop('DOCKER_HOST', None); environment.pop('DOCKER_CONTEXT', None)
             environment['DOCKER_CONFIG'] = DOCKER_BINDING['dockerConfig']
             command = ['docker', '--context', DOCKER_BINDING['docker']['context'], *args]
+        elif UPDATE_ENDPOINT is not None:
+            environment = dict(os.environ)
+            environment.pop('DOCKER_HOST', None); environment.pop('DOCKER_CONTEXT', None)
+            command = ['docker', '--host', UPDATE_ENDPOINT, *args]
         result = subprocess.run(command, env=environment, cwd=folder, input=stdin.encode() if stdin is not None else None,
                                 stdout=output if output else subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=30 if DOCKER_BINDING else timeout)
     except FileNotFoundError: raise ValueError('Docker with Compose v2 is required') from None
@@ -1069,6 +1596,7 @@ try{
 
 def initialize_creation_password(folder, state, source, lang):
     with installation_lock(folder):
+        require_no_pending_update(folder)
         state = load_state(folder)
         saved = preserve_creation_password_hash(folder, state)
         original_env = (folder / 'web.env').read_text(encoding='utf-8')
@@ -1165,15 +1693,16 @@ def issue_owner_access(folder, state, destination):
     print('Owner invitation saved to ' + str(destination) + '. Single use, expires in 15 minutes. Do not publish this file.')
 
 
-def complete(folder, state):
+def complete(folder, state, persist=True):
     for phase, predecessor in [('migrations', 'new'), ('seed', 'migrations')]:
         if state['databasePhase'] != predecessor: continue
         body = {key: state[key] for key in ('installationId', 'nodeId')}
         body.update(schemaVersion=1, phase=phase)
         result = compose(folder, state, ['exec', '-T', 'web', 'node', '/app/scripts/setup-database-v1.mjs'], stdin=json.dumps(body, separators=(',', ':')))
         if not bootstrap_ack(result, state, phase): raise ValueError('Database bootstrap acknowledgement missing or mismatched')
-        state['databasePhase'] = phase; write_private(folder / STATE, state)
-    compose(folder, state, ['exec', '-T', 'web', 'node', '/app/scripts/postgres-migrate.mjs'])
+        state['databasePhase'] = phase
+        if persist: write_private(folder / STATE, state)
+    if persist: compose(folder, state, ['exec', '-T', 'web', 'node', '/app/scripts/postgres-migrate.mjs'])
     for attempt in range(30):
         try:
             compose(folder, state, ['exec', '-T', 'web', 'node', '-e', SETUP_JS]); break
@@ -1192,7 +1721,8 @@ def complete(folder, state):
                 time.sleep(2)
     probe_origin(folder,state)
     state['readiness']='local-ingress-only' if state['network']['mode']=='proxy' else 'origin-verified'
-    state['completed'] = True; write_private(folder / STATE, state)
+    state['completed'] = True
+    if persist: write_private(folder / STATE, state)
 
 
 NETWORK_PROMPTS = {
@@ -1261,7 +1791,7 @@ def interactive(lang, mode='quick'):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('command', choices=['init', 'validate', 'render', 'start', 'status', 'check-updates', 'update', 'updates', 'cleanup', 'cleanup-unregister', 'creation-password', 'recover', 'owner-access'])
+    p.add_argument('command', choices=['init', 'validate', 'render', 'start', 'status', 'check-updates', 'update', 'resume-update', 'rollback-update', 'updates', 'cleanup', 'cleanup-unregister', 'creation-password', 'recover', 'owner-access'])
     p.add_argument('--state-dir', type=Path, default=Path('castlink-install'))
     p.add_argument('--installation-id', help='Required installation identity for unattended cleanup/lifecycle')
     p.add_argument('--package', type=Path, help='Use an already downloaded package; update otherwise downloads the current public Linux release')
@@ -1293,13 +1823,22 @@ def main(argv=None):
             release = verify_package(package)
             c = json.loads(args.config.read_text()) if args.config else (load_state(folder) if (folder / STATE).exists() else interactive(args.lang, 'advanced' if args.advanced else 'quick'))
             creation_hash = None if (folder / STATE).exists() else read_creation_password_hash(args.room_creation_password_file, args.lang)
-            state = init_state(folder, c, release, creation_hash); render(folder, state, state['release'])
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with installation_lock(folder):
+                require_no_pending_update(folder)
+                state = init_state(folder, c, release, creation_hash); render(folder, state, state['release'])
         else:
             state = load_state(folder)
+            if args.command in ('resume-update', 'rollback-update'):
+                with installation_lock(folder):
+                    state = load_state(folder)
+                    (resume_update if args.command == 'resume-update' else rollback_update)(folder, state, args.lang)
+                return 0
             if args.command == 'recover':
                 recover_connection(folder, state, args.recovery_code_file, args.lang); return 0
             if args.command == 'owner-access':
                 with installation_lock(folder):
+                    require_no_pending_update(folder)
                     issue_owner_access(folder, load_state(folder), args.owner_access_file or folder / 'owner-access.txt')
                 return 0
             if args.command == 'creation-password':
@@ -1312,9 +1851,13 @@ def main(argv=None):
                 print((UPDATE_TEXT[args.lang]['available'] + ': ' + candidate['version'] + ' (' + candidate['commitPrefix'] + ')') if candidate else UPDATE_TEXT[args.lang]['latest'])
                 if candidate: print(UPDATE_TEXT[args.lang]['manual'])
                 return 0
-            if args.command == 'render': render(folder, state, state['release'])
+            if args.command == 'render':
+                with installation_lock(folder):
+                    state = load_state(folder)
+                    render(folder, state, state['release'])
             elif args.command == 'status':
                 print(public_status(state)); print(compose(folder, state, ['ps', '--format', 'json']))
+                require_no_pending_update(folder)
                 candidate = offer_update(folder, state, args.lang)
                 if candidate:
                     print(t['stop'], flush=True)
@@ -1325,6 +1868,7 @@ def main(argv=None):
                 return 0
             elif args.command in ('start', 'update'):
                 with installation_lock(folder):
+                    require_no_pending_update(folder)
                     state = load_state(folder)
                     if args.command == 'update' and not state['completed']: raise ValueError('Finish the existing installation with start before updating')
                     if args.command == 'update' and args.package is None:

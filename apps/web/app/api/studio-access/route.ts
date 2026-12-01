@@ -6,7 +6,7 @@ import {
   isStudioOwner,
   newStudioOwnerInvite,
   revokeStudioOwnerAccess,
-  setStudioOwnerCookie,
+  setVerifiedStudioOwnerCookie,
   validStudioOwnerInvite,
 } from "../../../lib/studio-owner-access";
 import { validateStudioId } from "../../../lib/studio-scope";
@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
     const invite = typeof data.invite === "string" ? await validStudioOwnerInvite(data.invite, studioId) : null;
     if (!invite) return NextResponse.json({ error: "Owner-link недействительна или отозвана" }, { status: 403, headers });
     const response = NextResponse.json({ allowed: true, studioId }, { headers });
-    await setStudioOwnerCookie(response, request, studioId, invite.exp);
+    setVerifiedStudioOwnerCookie(response, request, studioId, invite.exp, invite.version);
     serverLog("info", "control.studio_owner.accepted", { requestId: reqId, studioId, status: 200, durationMs: Date.now() - started });
     response.headers.set("x-request-id", reqId);
     return response;

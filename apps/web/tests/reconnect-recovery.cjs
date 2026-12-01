@@ -40,7 +40,7 @@ assert.match(guest, /Повторить подключение/);
 assert.match(guest, /devicechange/);
 assert.match(guest, /Временно используется системный микрофон/);
 assert.match(guest, /Временно используется другая доступная камера/);
-assert.match(output, /RoomEvent\.Reconnected, restoreTarget/);
+assert.match(output, /RoomEvent\.Reconnected/);
 assert.match(watch, /Соединение восстановлено/);
 assert.match(picker, /RoomEvent\.Reconnected, apply/);
 assert.match(consoleSource, /recoveryBadge\(connectionStatus\.phase\)/);

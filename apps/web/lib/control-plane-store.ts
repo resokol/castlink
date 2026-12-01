@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { Pool } from "pg";
-import { selectNode, type NodeCapacity } from "./node-scheduler";
+import { Pool, type PoolClient } from "pg";
+import { nodeScore, selectNode, type NodeCapacity, type PlacementResult, type StudioPlacementRequest } from "./node-scheduler";
 import type { NodeHeartbeat } from "./node-heartbeat";
+import type { StudioActivity } from "./studio-activity-protocol";
 
 type StudioRow = {
   studio_id: string;
@@ -44,9 +45,13 @@ type NodeRow = {
 
 let pool: Pool | undefined;
 
+export function controlPlaneDatabaseUrl() {
+  return process.env.CASTLINK_CONTROL_PLANE_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
+}
+
 export function controlPlanePool() {
   if (pool) return pool;
-  const connectionString = process.env.CASTLINK_CONTROL_PLANE_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
+  const connectionString = controlPlaneDatabaseUrl();
   if (!connectionString) throw new Error("Control plane database is not configured");
   pool = new Pool({
     connectionString,
@@ -190,14 +195,20 @@ export async function createStudio(name: string, organizationId = defaultOrganiz
   const clean = name.trim();
   if (!clean || clean.length > 120) throw new Error("Invalid studio name");
   const studioId = `studio-${randomUUID().replaceAll("-", "")}`;
-  const result = await controlPlanePool().query<StudioRow>(
-    `INSERT INTO castlink_control.studios(studio_id,organization_id,name,owner_access_version)
-     SELECT $1,$2,$3,$4
-      WHERE EXISTS (SELECT 1 FROM castlink_control.organizations WHERE organization_id=$2)
-     RETURNING studio_id,organization_id,name,assignment_mode,assigned_node_id,broadcast_state`,
-    [studioId, organizationId, clean, randomUUID()],
-  );
-  if (!result.rowCount) throw new Error("Organization is not initialized");
+  await studioTransaction(async client => {
+    const cluster = await activitySchema(client);
+    if (!cluster && clusterActivityRequired()) throw new StudioActivityError("Cluster studio activity schema is unavailable", 503);
+    const result = await client.query(
+      `INSERT INTO castlink_control.studios(studio_id,organization_id,name,owner_access_version)
+       SELECT $1,$2,$3,$4
+        WHERE EXISTS (SELECT 1 FROM castlink_control.organizations WHERE organization_id=$2)`,
+      [studioId, organizationId, clean, randomUUID()],
+    );
+    if (!result.rowCount) throw new Error("Organization is not initialized");
+    if (cluster) await client.query(
+      "INSERT INTO castlink_control.studio_activity(studio_id,state,observed_at) VALUES ($1,'idle',clock_timestamp())", [studioId],
+    );
+  });
   return {
     studioId,
     organizationId,
@@ -208,72 +219,251 @@ export async function createStudio(name: string, organizationId = defaultOrganiz
   };
 }
 
-async function studioRow(studioId: string, organizationId: string) {
-  const result = await controlPlanePool().query<StudioRow>(
-    `SELECT studio_id,organization_id,name,assignment_mode,assigned_node_id,broadcast_state
-       FROM castlink_control.studios
-      WHERE studio_id=$1 AND organization_id=$2`,
+async function plannedStudio(studioId: string, organizationId: string, cluster: boolean) {
+  const result = await controlPlanePool().query<StudioRow & { assignment_revision: string }>(
+    cluster
+      ? `SELECT s.studio_id,s.organization_id,s.name,s.assignment_mode,s.assigned_node_id,s.broadcast_state,
+                coalesce(a.assignment_revision::text,'0') AS assignment_revision
+           FROM castlink_control.studios s LEFT JOIN castlink_control.studio_activity a ON a.studio_id=s.studio_id
+          WHERE s.studio_id=$1 AND s.organization_id=$2`
+      : `SELECT studio_id,organization_id,name,assignment_mode,assigned_node_id,broadcast_state,'0' AS assignment_revision
+           FROM castlink_control.studios WHERE studio_id=$1 AND organization_id=$2`,
     [studioId, organizationId],
   );
   if (!result.rowCount) throw new Error("Studio not found");
   return result.rows[0];
 }
 
-export async function assignStudioAuto(
+type ActivityState = StudioActivity["state"];
+type ActivityRevision = Pick<StudioActivity, "assignmentRevision" | "activityRevision">;
+type ActivityRow = {
+  assignment_revision: string;
+  activity_revision: string;
+  grant_generation: string;
+  state: ActivityState;
+  observation_fresh: boolean | null;
+};
+type StudioActivitySnapshot = StudioActivity & { observation: "fresh" | "stale" | "unknown" };
+
+class StudioActivityError extends Error {
+  constructor(message: string, readonly status: 403 | 409 | 503) { super(message); }
+}
+
+const unknownActivity: ActivityRow = {
+  assignment_revision: "0", activity_revision: "0", grant_generation: "0", state: "unknown", observation_fresh: null,
+};
+
+function clusterActivityRequired() {
+  return process.env.CASTLINK_CLUSTER_ACTIVITY_ENFORCE === "1" || !!process.env.CASTLINK_NODE_SECRETS_JSON?.trim();
+}
+
+async function activitySchema(client: Pick<PoolClient, "query">) {
+  const { rows } = await client.query<{ available: boolean }>(
+    "SELECT to_regclass('castlink_control.studio_activity') IS NOT NULL AS available",
+  );
+  return rows[0].available;
+}
+
+async function activityRow(client: PoolClient, studioId: string): Promise<ActivityRow> {
+  const { rows } = await client.query<ActivityRow>(
+    `SELECT assignment_revision,activity_revision,grant_generation,state,
+            observed_at > clock_timestamp() - interval '45 seconds' AS observation_fresh
+       FROM castlink_control.studio_activity WHERE studio_id=$1`, [studioId],
+  );
+  return rows[0] ?? unknownActivity;
+}
+
+function activityResult(studioId: string, nodeId: string, row: ActivityRow): StudioActivitySnapshot {
+  return { studioId, nodeId, assignmentRevision: row.assignment_revision, activityRevision: row.activity_revision,
+    grantGeneration: row.grant_generation, state: row.state,
+    observation: row.observation_fresh == null ? "unknown" : row.observation_fresh ? "fresh" : "stale" };
+}
+
+async function lockedStudio(client: PoolClient, studioId: string, organizationId: string) {
+  const { rows } = await client.query<StudioRow>(
+    `SELECT studio_id,organization_id,name,assignment_mode,assigned_node_id,broadcast_state
+       FROM castlink_control.studios WHERE studio_id=$1 AND organization_id=$2 FOR UPDATE`,
+    [studioId, organizationId],
+  );
+  return rows[0];
+}
+
+async function studioTransaction<T>(operation: (client: PoolClient) => Promise<T>) {
+  const client = await controlPlanePool().connect();
+  try {
+    await client.query("BEGIN");
+    const result = await operation(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function requireActivityScope(client: PoolClient, studioId: string, nodeId: string) {
+  const studio = await lockedStudio(client, studioId, defaultOrganizationId());
+  if (studio?.assigned_node_id !== nodeId) throw new StudioActivityError("Studio is not assigned to this node", 403);
+  if (!await activitySchema(client)) throw new StudioActivityError("Cluster studio activity schema is unavailable", 503);
+  return activityRow(client, studioId);
+}
+
+export function readStudioActivity(studioId: string, nodeId: string) {
+  return studioTransaction(async client => activityResult(studioId, nodeId, await requireActivityScope(client, studioId, nodeId)));
+}
+
+export async function listHeldStudioActivity(nodeId: string): Promise<StudioActivitySnapshot[]> {
+  const { rows } = await controlPlanePool().query<ActivityRow & { studio_id: string }>(
+    `SELECT s.studio_id,a.assignment_revision,a.activity_revision,a.grant_generation,a.state,
+            a.observed_at > clock_timestamp() - interval '45 seconds' AS observation_fresh
+       FROM castlink_control.studios s JOIN castlink_control.studio_activity a ON a.studio_id=s.studio_id
+      WHERE s.assigned_node_id=$1 AND s.organization_id=$2 AND a.grant_generation>0
+      ORDER BY s.studio_id LIMIT 257`,
+    [nodeId, defaultOrganizationId()],
+  );
+  if (rows.length > 256) throw new StudioActivityError("Studio activity inventory exceeds its supported bound", 503);
+  return rows.map(row => activityResult(row.studio_id, nodeId, row));
+}
+
+export function reserveStudioGrant(studioId: string, nodeId: string, expected: ActivityRevision) {
+  return studioTransaction(async client => {
+    const current = await requireActivityScope(client, studioId, nodeId);
+    if (current.assignment_revision !== expected.assignmentRevision || current.activity_revision !== expected.activityRevision) {
+      throw new StudioActivityError("Studio activity revision is stale", 409);
+    }
+    const node = await client.query<{ state: NodeOperationalState }>(
+      "SELECT state FROM castlink_control.nodes WHERE node_id=$1 FOR SHARE", [nodeId],
+    );
+    if (!node.rows[0] || !["active", "draining"].includes(node.rows[0].state)) {
+      throw new StudioActivityError("Node is not accepting publishing grants", 403);
+    }
+    const { rows } = await client.query<ActivityRow>(
+      `INSERT INTO castlink_control.studio_activity AS a(studio_id,activity_revision,grant_generation,state)
+       VALUES ($1,1,1,'starting')
+       ON CONFLICT(studio_id) DO UPDATE SET
+         activity_revision=a.activity_revision+1,grant_generation=a.grant_generation+1,
+         state=CASE WHEN a.state='live' THEN a.state ELSE 'starting' END,observed_at=NULL
+       RETURNING assignment_revision,activity_revision,grant_generation,state`, [studioId],
+    );
+    await client.query(
+      "UPDATE castlink_control.studios SET broadcast_state=$2,updated_at=now() WHERE studio_id=$1",
+      [studioId, rows[0].state],
+    );
+    return activityResult(studioId, nodeId, rows[0]);
+  });
+}
+
+export function observeStudioActivity(studioId: string, nodeId: string,
+  expected: ActivityRevision & { grantGeneration: string; state: "live" | "stopping" }) {
+  return studioTransaction(async client => {
+    const current = await requireActivityScope(client, studioId, nodeId);
+    if (current.assignment_revision !== expected.assignmentRevision || current.activity_revision !== expected.activityRevision ||
+        current.grant_generation !== expected.grantGeneration || current.grant_generation === "0") {
+      throw new StudioActivityError("Studio activity revision is stale", 409);
+    }
+    if (expected.state !== "live" && expected.state !== "stopping") throw new StudioActivityError("Invalid observation state", 409);
+    const { rows } = await client.query<ActivityRow>(
+      `UPDATE castlink_control.studio_activity
+          SET activity_revision=activity_revision+1,state=$2,observed_at=clock_timestamp()
+        WHERE studio_id=$1
+        RETURNING assignment_revision,activity_revision,grant_generation,state,true AS observation_fresh`, [studioId, expected.state],
+    );
+    await client.query(
+      "UPDATE castlink_control.studios SET broadcast_state=$2,updated_at=now() WHERE studio_id=$1",
+      [studioId, expected.state],
+    );
+    return activityResult(studioId, nodeId, rows[0]);
+  });
+}
+
+async function advanceAssignment(client: PoolClient, studioId: string) {
+  await client.query(
+    `INSERT INTO castlink_control.studio_activity AS a(studio_id,assignment_revision,activity_revision)
+     VALUES ($1,1,1)
+     ON CONFLICT(studio_id) DO UPDATE SET assignment_revision=a.assignment_revision+1,
+       activity_revision=a.activity_revision+1,grant_generation=0,state='unknown',observed_at=NULL`, [studioId],
+  );
+}
+
+const placementLocked = { ok: false, reason: "active_broadcast_locked" } as const;
+
+async function scheduleStudio(
+  request: StudioPlacementRequest,
+  organizationId: string,
+  mode: "auto" | "pinned",
+): Promise<PlacementResult> {
+  const plannedCluster = await activitySchema(controlPlanePool());
+  const scheduled = await plannedStudio(request.studioId, organizationId, plannedCluster);
+  if (scheduled.broadcast_state !== "idle" && scheduled.assigned_node_id !== request.pinnedNodeId) return placementLocked;
+
+  const nodes = await listControlNodes();
+  const proposed = selectNode(nodes, request);
+  return studioTransaction(async client => {
+    const studio = await lockedStudio(client, request.studioId, organizationId);
+    if (!studio) throw new Error("Studio not found");
+    const currentNode = studio.assigned_node_id;
+    const changedSincePlanning = currentNode !== scheduled.assigned_node_id;
+    if (changedSincePlanning && currentNode !== request.pinnedNodeId) return placementLocked;
+
+    // A same-node mode change cannot reassign the studio or retire any existing grants.
+    const destination = request.pinnedNodeId || (proposed.ok ? proposed.node.nodeId : null);
+    const sameNode = !!currentNode && currentNode === destination;
+    if (sameNode) {
+      const node = nodes.find(candidate => candidate.nodeId === currentNode);
+      if (node) {
+        if (studio.assignment_mode !== mode) {
+          await client.query("UPDATE castlink_control.studios SET assignment_mode=$2,updated_at=now() WHERE studio_id=$1",
+            [request.studioId, mode]);
+        }
+        return { ok: true as const, node, reason: mode, score: nodeScore(node, request) };
+      }
+    }
+
+    if (studio.broadcast_state !== "idle") return placementLocked;
+    const cluster = await activitySchema(client);
+    if (cluster !== plannedCluster || !cluster && clusterActivityRequired()) return placementLocked;
+    if (cluster) {
+      const activity = await activityRow(client, request.studioId);
+      if (activity.assignment_revision !== scheduled.assignment_revision || activity.state !== "idle" ||
+          activity.grant_generation !== "0" || (currentNode ? !activity.observation_fresh : activity.assignment_revision !== "0")) {
+        return placementLocked;
+      }
+    }
+    if (!proposed.ok) return proposed;
+
+    const verified = await client.query<NodeRow>(
+      `SELECT node_id,name,region,endpoint,state,health,last_seen_at,max_active_studios,max_participants,max_video_tracks,
+              active_studios,active_participants,active_video_tracks,cpu_load,memory_load,network_out_mbps
+         FROM castlink_control.nodes WHERE node_id=$1 FOR SHARE`, [proposed.node.nodeId],
+    );
+    const placement = selectNode(verified.rows.map(nodeCapacity), request);
+    if (!placement.ok) return placement;
+    await client.query(
+      `UPDATE castlink_control.studios SET assignment_mode=$2,assigned_node_id=$3,updated_at=now() WHERE studio_id=$1`,
+      [request.studioId, mode, placement.node.nodeId],
+    );
+    if (cluster) await advanceAssignment(client, request.studioId);
+    return placement;
+  });
+}
+
+export function assignStudioAuto(
   studioId: string,
   options: { preferredRegion?: string; expectedParticipants?: number; expectedVideoTracks?: number } = {},
   organizationId = defaultOrganizationId(),
 ) {
-  const studio = await studioRow(studioId, organizationId);
-  if (studio.broadcast_state === "live" || studio.broadcast_state === "stopping") {
-    return { ok: false as const, reason: "active_broadcast_locked" as const };
-  }
-
-  const placement = selectNode(await listControlNodes(), {
-    studioId,
-    preferredRegion: options.preferredRegion,
-    expectedParticipants: options.expectedParticipants,
-    expectedVideoTracks: options.expectedVideoTracks,
-  });
-  if (!placement.ok) return placement;
-
-  await controlPlanePool().query(
-    `UPDATE castlink_control.studios
-        SET assignment_mode='auto',assigned_node_id=$1,updated_at=now()
-      WHERE studio_id=$2 AND organization_id=$3`,
-    [placement.node.nodeId, studioId, organizationId],
-  );
-  return placement;
+  return scheduleStudio({ ...options, studioId }, organizationId, "auto");
 }
 
-export async function pinStudio(
+export function pinStudio(
   studioId: string,
   nodeId: string,
   organizationId = defaultOrganizationId(),
 ) {
-  const studio = await studioRow(studioId, organizationId);
-  if ((studio.broadcast_state === "live" || studio.broadcast_state === "stopping") && studio.assigned_node_id !== nodeId) {
-    return { ok: false as const, reason: "active_broadcast_locked" as const };
-  }
-
-  const placement = selectNode(await listControlNodes(), {
-    studioId,
-    pinnedNodeId: nodeId,
-    activeBroadcast: false,
-    expectedParticipants: 0,
-    expectedVideoTracks: 0,
-  });
-  if (!placement.ok) return placement;
-
-  await controlPlanePool().query(
-    `UPDATE castlink_control.studios
-        SET assignment_mode='pinned',assigned_node_id=$1,updated_at=now()
-      WHERE studio_id=$2 AND organization_id=$3`,
-    [nodeId, studioId, organizationId],
-  );
-  return placement;
+  return scheduleStudio({ studioId, pinnedNodeId: nodeId, expectedParticipants: 0, expectedVideoTracks: 0 }, organizationId, "pinned");
 }
-
 
 export async function closeControlPlanePool() {
   if (!pool) return;
@@ -347,6 +537,7 @@ export async function transferStudioAssignment(
   sourceNodeId: string,
   targetNodeId: string,
   organizationId = defaultOrganizationId(),
+  expectedAssignmentRevision?: string,
 ) {
   const client = await controlPlanePool().connect();
   try {
@@ -365,6 +556,15 @@ export async function transferStudioAssignment(
     const studio = studioResult.rows[0];
     if (studio.assigned_node_id !== sourceNodeId) throw new Error("Studio is not assigned to source node");
     if (sourceNodeId === targetNodeId) throw new Error("Target node must differ from source node");
+    const cluster = await activitySchema(client);
+    if (cluster) {
+      const activity = await activityRow(client, studioId);
+      if (activity.assignment_revision !== expectedAssignmentRevision) {
+        throw new StudioActivityError("Studio assignment revision is stale", 409);
+      }
+    } else if (expectedAssignmentRevision !== undefined || clusterActivityRequired()) {
+      throw new StudioActivityError("Cluster studio activity schema is unavailable", 503);
+    }
 
     const targetResult = await client.query<NodeRow>(
       `SELECT node_id,name,region,endpoint,state,health,last_seen_at,
@@ -391,6 +591,7 @@ export async function transferStudioAssignment(
         WHERE studio_id=$2 AND organization_id=$3`,
       [targetNodeId, studioId, organizationId],
     );
+    if (cluster) await advanceAssignment(client, studioId);
     await client.query("COMMIT");
     return {
       ok: true as const,
@@ -428,7 +629,7 @@ export async function applyNodeHeartbeat(heartbeat: NodeHeartbeat) {
   const previousSeen = node.last_seen_at ? new Date(node.last_seen_at).getTime() : 0;
   if (previousSeen && heartbeat.sentAt <= previousSeen) throw new Error("Heartbeat replay or stale timestamp");
 
-  await controlPlanePool().query(
+  const updated = await controlPlanePool().query(
     `UPDATE castlink_control.nodes
         SET health='healthy',
             last_seen_at=to_timestamp($2::double precision / 1000.0),
@@ -439,7 +640,9 @@ export async function applyNodeHeartbeat(heartbeat: NodeHeartbeat) {
             memory_load=$7,
             network_out_mbps=$8,
             updated_at=now()
-      WHERE node_id=$1`,
+      WHERE node_id=$1 AND state IN ('active','draining')
+        AND region=$9 AND node_type=$10
+        AND (last_seen_at IS NULL OR last_seen_at < to_timestamp($2::double precision / 1000.0))`,
     [
       heartbeat.nodeId,
       heartbeat.sentAt,
@@ -449,8 +652,20 @@ export async function applyNodeHeartbeat(heartbeat: NodeHeartbeat) {
       heartbeat.cpuLoad ?? null,
       heartbeat.memoryLoad ?? null,
       heartbeat.networkOutMbps ?? null,
+      heartbeat.region,
+      heartbeat.nodeType,
     ],
   );
+  if (!updated.rowCount) {
+    const { rows: [current] } = await controlPlanePool().query<Pick<NodeRow, "state" | "region"> & { node_type: NodeHeartbeat["nodeType"] }>(
+      "SELECT state,region,node_type FROM castlink_control.nodes WHERE node_id=$1", [heartbeat.nodeId],
+    );
+    if (!current) throw new Error("Unknown node");
+    if (current.state === "disabled" || current.state === "force_offline") throw new Error("Node is disabled");
+    if (current.region !== heartbeat.region) throw new Error("Node region mismatch");
+    if (current.node_type !== heartbeat.nodeType) throw new Error("Node type mismatch");
+    throw new Error("Heartbeat replay or stale timestamp");
+  }
 
   return {
     nodeId: heartbeat.nodeId,

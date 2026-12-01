@@ -45,14 +45,17 @@ assert.match(client, /commitStudioTransfer/);
 assert.match(client, /createHash\("sha256"\)\.update\(body\)\.digest\("hex"\)/);
 assert.match(owner, /currentStudioOwnerAccessVersion\(scope\)/);
 
-const transferBody = JSON.stringify({ studioId: "studio-alpha", targetNodeId: "node-target-01" });
+const transfer = { studioId: "studio-alpha", targetNodeId: "node-target-01", expectedAssignmentRevision: "7" };
+const transferBody = JSON.stringify(transfer);
 const transferDigest = createHash("sha256").update(transferBody).digest("hex");
 const transferTarget = `/v1/control/studio-transfer:${transferDigest}`;
 const transferSignature = signNodeControlRequest(secret, timestamp, "POST", transferTarget);
 assert.equal(verifyNodeControlRequest(secret, timestamp, "POST", transferTarget, transferSignature, now), true);
-const changedDigest = createHash("sha256").update(JSON.stringify({ studioId: "studio-alpha", targetNodeId: "node-target-02" })).digest("hex");
-assert.equal(verifyNodeControlRequest(secret, timestamp, "POST", `/v1/control/studio-transfer:${changedDigest}`, transferSignature, now), false, "transfer signature binds request body");
+for (const changed of [{...transfer, targetNodeId: "node-target-02"}, {...transfer, expectedAssignmentRevision: "8"}]) {
+  const changedDigest = createHash("sha256").update(JSON.stringify(changed)).digest("hex");
+  assert.equal(verifyNodeControlRequest(secret, timestamp, "POST", `/v1/control/studio-transfer:${changedDigest}`, transferSignature, now), false, "transfer signature binds both the target and assignment revision");
+}
 assert.match(transferRoute, /createHash\("sha256"\)\.update\(raw\)\.digest\("hex"\)/);
-assert.match(transferRoute, /transferStudioAssignment\(studioId, nodeId, targetNodeId\)/);
+assert.match(transferRoute, /transferStudioAssignment\(studioId, nodeId, targetNodeId, undefined, revision\)/);
 
 console.log("PASS: node control-plane reads and transfer mutations are HMAC signed, scoped and body-bound");

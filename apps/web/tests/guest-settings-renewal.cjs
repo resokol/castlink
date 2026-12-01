@@ -14,6 +14,7 @@ const imports={
 '../../../lib/guest-session-settings':store,'../../../lib/talkback-session':{loadPrivateTalkbackSessions:async()=>{},privateTalkbackForGuest:()=>privateSession,serializeTalkback:fn=>fn(),closePrivateTalkbackSession:async()=>{closedPrivate++;privateSession=undefined;}},
 '../../../lib/guest-entry-settings':require('../lib/guest-entry-settings.ts'),'../../../lib/reserve-source':{sourceSessionMoved:async()=>false},
 '../../../lib/staff-display-name':{},'../../../lib/node-admission':{},'../../../lib/transfer-authority':{verifiedTransferAuthority:async()=>null},
+'../../../lib/studio-activity-client':{...require('../lib/studio-activity-client.ts'),readLocalStudioAssignment:async studioId=>{assert.equal(studioId,'tenant');return{assignmentRevision:'7'};}},
 '../../../lib/connection-route-config':{guestConnectionRoutes:()=>({})},'../../../lib/rate-limit':{consumeRateLimit:()=>({ok:true})},
 '../../../lib/room-studio-access':{verifiedRoomStudioSession:()=>null},'../../../lib/studio-owner-access':{isStudioOwner:async()=>false},
 '../../../lib/studio-scope':{defaultStudioId:()=> 'tenant',validateStudioId:v=>v,mediaRoomName:(s,r)=>s+'/'+r},
@@ -29,7 +30,7 @@ let response=await request();assert.equal(response.status,200);assert.deepEqual(
 now+=15*60_000;response=await request();assert.equal((await response.json()).guestSettings,undefined);metadata=JSON.parse(issued.at(-1).opts.metadata);assert.equal(metadata.studioImageTransform,undefined);assert.equal(metadata.videoMaxBitrateKbps,undefined,'expired server snapshot cannot be revived by old bearer');
 online=true;response=await request();metadata=JSON.parse(issued.at(-1).opts.metadata);assert.equal(metadata.videoRotation,90,'live server metadata restored even without cached entry');
 privateSession={targetSid:'PA-new',expiresAt:now+60000,originalPermission:{canPublish:true,canPublishSources:[]}};await request();assert.deepEqual(Array.from(issued.at(-1).grant.canPublishSources),[2,3,4],'renewal cannot bypass private main microphone gate');
-privateSession={targetSid:'PA-new',expiresAt:now+60000,originalPermission:{canPublish:true,canPublishSources:[1]}};await request();assert.equal(issued.at(-1).grant.canPublish,false,'empty allowed-source list must disable publication instead of granting every source');
+privateSession={targetSid:'PA-new',expiresAt:now+60000,originalPermission:{canPublish:true,canPublishSources:[1]}};await request();assert.equal(issued.at(-1).grant.canPublish,false,'empty allowed-source list must disable publication instead of granting every source');assert.equal(JSON.parse(issued.at(-1).opts.metadata).studioAssignmentRevision,'7','restricted guest credentials are still bound to the current assignment');
 privateSession={targetSid:'PA-old',expiresAt:now+60000,originalPermission:{canPublish:true,canPublishSources:[]}};await request();assert.equal(closedPrivate,1,'SID change closes private room before issuing unrestricted replacement main token');assert.equal(issued.at(-1).grant.canPublishSources,undefined);
 console.log('PASS: guest renewal restores authoritative settings, expires offline data and preserves private microphone gate');
 }finally{Date.now=realNow;}})().catch(e=>{console.error(e);process.exitCode=1;});

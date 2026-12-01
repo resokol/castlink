@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { guestEntryFromAccess, guestAccessExpiresAt, roomVersion } from "./access";
 import type { RoomRecord } from "./room-store";
 import { verifiedRoomStudioSession } from "./room-studio-access";
-import { studioOwnerSessionExpiresAt, studioOwnerTransferVersion } from "./studio-owner-access";
+import { verifiedStudioOwnerSession } from "./studio-owner-access";
 import { verifiedRoomAdminSession } from "./room-admin";
 import { verifiedModeratorVersion, verifiedModeratorExpiresAt, verifiedRoomModeratorSession, moderatorTransferVersion } from "./moderator-access";
 import type { TransferAuthorization } from "./server-transfer";
@@ -16,7 +16,11 @@ export async function verifiedTransferAuthority(request: NextRequest, room: Room
   if (kind === "creator") {
     const claims = verifiedRoomStudioSession(request, room, studioId);
     expiry = claims?.exp ?? null; version = roomVersion(room.studioPasswordHash);
-  } else if (kind === "owner") { expiry = await studioOwnerSessionExpiresAt(request, studioId); version = expiry ? await studioOwnerTransferVersion(request,studioId) : undefined; }
+  } else if (kind === "owner") {
+    const owner = await verifiedStudioOwnerSession(request, studioId);
+    expiry = owner?.expiresAt ?? null;
+    version = owner?.credentialVersion;
+  }
   else if (kind === "admin") {
     const claims = await verifiedRoomAdminSession(request, room.name, studioId);
     expiry = claims?.exp ?? null; version = claims?.version;

@@ -31,6 +31,7 @@ const sandbox = {
   verifiedRoomAdminVersion: async () => null, verifiedRoomModeratorSession: async () => null, verifiedModeratorVersion: async () => null,
   canJoin: () => true, readAccess: () => null, guestEntryFromAccess: () => ({}), guestEntrySettings: value => value || {},
   sourceSessionMoved: async () => false, verifiedTransferAuthority: async () => null,
+  reserveLocalStudioGrant: async () => null, StudioActivityError: class extends Error {},
   rememberGuestSessionSettings: () => {}, readGuestSessionSettings: () => undefined, markGuestSessionDisconnected: () => {},
   loadPrivateTalkbackSessions: async () => {}, privateTalkbackForGuest: () => undefined,
   guestConnectionRoutes: () => ({ relay: { configured: false } }),

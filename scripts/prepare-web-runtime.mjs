@@ -32,6 +32,7 @@ export const operatorScripts = [
  'setup-owner-v1.mjs','setup-owner-protected.mjs','setup-observe-v1.mjs',
  'setup-observer-internal-v1.mjs','runtime-startup-observe-v1.mjs',
  'node-heartbeat.mjs','heartbeat-host-metrics.mjs','storage-backup.mjs','storage-restore.mjs',
+ 'storage-backend.mjs','storage-inventory.mjs','support-bundle.mjs','turn-health.cjs',
  'server-profile-store.mjs','server-ssh-authorize-key.py','server-provision-vps.py','ubuntu-easy-setup-bootstrap.sh',
  'server-peer-request.mjs','server-provisioning.mjs','server-provisioning-ssh.mjs','server-provisioning-operator.mjs',
  'server-recovery-store.mjs','server-recovery-client.mjs'
@@ -72,7 +73,7 @@ export async function prepareRuntime(runtime, source) {
  for(const name of operatorScripts)await fs.copyFile(path.join(source,'scripts',name),path.join(runtime,'scripts',name));
  for(const name of ['control-plane','postgres']){
   const output=path.join(runtime,'infrastructure',name);await fs.mkdir(output,{recursive:true});
-  for(const file of await fs.readdir(path.join(source,'infrastructure',name),{withFileTypes:true}))if(file.isFile()&&/^[0-9]{3}_[a-z0-9_]+\.sql$/.test(file.name))await fs.copyFile(path.join(source,'infrastructure',name,file.name),path.join(output,file.name));
+  for(const file of await fs.readdir(path.join(source,'infrastructure',name),{withFileTypes:true}))if(file.isFile()&&(/^[0-9]{3}_[a-z0-9_]+\.sql$/.test(file.name)||name==='control-plane'&&file.name==='cluster-studio-activity.sql'))await fs.copyFile(path.join(source,'infrastructure',name,file.name),path.join(output,file.name));
  }
  for(const name of cameraEffectAssets){
   const output=path.join(runtime,'apps/web/public/camera-effects',name);await fs.mkdir(path.dirname(output),{recursive:true});

@@ -1,6 +1,6 @@
 ﻿# CastLink WSL lifecycle schema 1. Dot-source with -FunctionsOnly for embedding/tests.
 [CmdletBinding()]
-param([ValidateSet('List','Check','Update','Remove','Restore','Recover')][string]$Action='List', [string]$InstallRoot, [string]$TargetDirectory, [string]$ExpectedManifestSha256, [string]$Confirmation, [string]$BundleDirectory, [switch]$EraseData, [switch]$FunctionsOnly)
+param([ValidateSet('List','Check','Update','Backup','Remove','Restore','Recover')][string]$Action='List', [string]$InstallRoot, [string]$TargetDirectory, [string]$ExpectedManifestSha256, [string]$Confirmation, [string]$BundleDirectory, [switch]$EraseData, [switch]$FunctionsOnly)
 $script:CLMLegacyTag='server-wsl-v1.0.5-rc.1-085b087a2458'
 $script:CLMLegacyInstaller='768a217a0544fb66bf5aca3786a7c0b88308d7c360345be5bd8923c9f77ce361'
 $script:CLMLegacyManifest='60454ddf54f01815e6446a2199b30b2bdec2df97c0615b6b319cf36b98912e7c'
@@ -42,7 +42,7 @@ function Get-CastlinkMaintenanceInstallations([string]$Base=(Join-Path $env:LOCA
  # Host receipts only: never launch a distribution while populating the picker.
  if(-not (Test-Path -LiteralPath $Base)){return @()};$pending=New-Object Collections.Generic.Queue[string];$pending.Enqueue((Assert-CLMPath $Base));$seen=@{}
  while($pending.Count){$r=$pending.Dequeue();if(Test-Path -LiteralPath (Join-Path $r 'installation.json')){try{$actual=Get-CLMRoot $r;$s=Read-CLMReceipt $actual;if(-not $seen.ContainsKey($s.installationId)){$seen[$s.installationId]=$true;$domain='?';if($s.nativePanel -and (Test-Path -LiteralPath $s.nativePanel.bindingPath)){if((Get-CLMHash $s.nativePanel.bindingPath) -ceq $s.nativePanel.bindingSha256){$domain=(Read-CLMJson $s.nativePanel.bindingPath).origin}};[pscustomobject]@{root=$r;activeRoot=$actual;domain=$domain;version=$s.releaseTag;state=$s.phase;distroName=$s.distroName}}}catch{}}
-  foreach($d in Get-ChildItem -LiteralPath $r -Directory -Force){if($d.Name -in @('distribution','release','native-panel','lifecycle-transactions','lifecycle-cache','lifecycle-packages') -or ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)){continue};$pending.Enqueue($d.FullName)}
+  foreach($d in Get-ChildItem -LiteralPath $r -Directory -Force){if($d.Name -in @('distribution','release','native-panel','lifecycle-transactions','lifecycle-cache','lifecycle-packages','retention-packages') -or ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)){continue};$pending.Enqueue($d.FullName)}
  }
 }
 function Initialize-CLMTransport {
@@ -61,6 +61,15 @@ namespace CastLinkLifecycle {
   [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct StartupInfo {public int cb;public string reserved;public string desktop;public string title;public int x,y,width,height,xchars,ychars,fill,flags;public short show,reservedSize;public IntPtr reservedBytes,stdin,stdout,stderr;}
   [StructLayout(LayoutKind.Sequential)] struct StartupInfoEx {public StartupInfo info;public IntPtr attributes;}
   [StructLayout(LayoutKind.Sequential)] struct ProcessInformation {public IntPtr process,thread;public int processId,threadId;}
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool CreateDirectory(string path,ref SecurityAttributes attributes);
+  public static void CreatePrivateDirectory(string path,byte[] descriptor){
+   var memory=Marshal.AllocHGlobal(descriptor.Length);
+   try{
+    Marshal.Copy(descriptor,0,memory,descriptor.Length);
+    var attributes=new SecurityAttributes{Length=Marshal.SizeOf(typeof(SecurityAttributes)),Descriptor=memory,Inherit=false};
+    if(!CreateDirectory(path,ref attributes))throw new IOException("Exclusive private backup directory creation failed",new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+   }finally{Marshal.FreeHGlobal(memory);}
+  }
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool CreatePipe(out SafeFileHandle read,out SafeFileHandle write,ref SecurityAttributes attributes,int size);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetHandleInformation(SafeFileHandle handle,int mask,int flags);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool InitializeProcThreadAttributeList(IntPtr list,int count,int flags,ref IntPtr size);
@@ -284,8 +293,9 @@ function Invoke-CLMGuest($Ctx,$State,[string]$Command,[string]$InputFile,[string
  if($State.installationId -ceq $Ctx.source.installationId -and $Ctx.target){$helper=Stage-CLMGuest $Ctx;$argsList=@('python3',$helper,$Command,'--installation-id',$State.installationId)+$Extra}
  return Invoke-CLMWsl $State $argsList $InputFile $OutputFile $(if($OutputFile){1099511627776L}else{65536}) 1800
 }
-function Read-CLMBundle([string]$Directory){
- $b=Read-CLMJson (Join-Path $Directory 'bundle.json');if($b.schemaVersion -ne 1 -or $b.kind -cne 'castlink-wsl-full-export' -or $b.source.installationId -cnotmatch '^[a-f0-9]{32}$' -or $b.source.schemaVersion -ne 1 -or $b.source.repository -cne 'resokol/castlink' -or $b.source.phase -cnotin @('ready','imported') -or $b.source.distroName -cne ('CastLink-Server-'+$b.source.installationId.Substring(0,12))){throw 'Unsupported removal bundle'}
+function Read-CLMBundle([string]$Directory,[string]$ManifestName='bundle.json'){
+ Assert-CLMAssetName $ManifestName
+ $b=Read-CLMJson (Join-Path $Directory $ManifestName);if($b.schemaVersion -ne 1 -or $b.kind -cne 'castlink-wsl-full-export' -or $b.source.installationId -cnotmatch '^[a-f0-9]{32}$' -or $b.source.schemaVersion -ne 1 -or $b.source.repository -cne 'resokol/castlink' -or $b.source.phase -cnotin @('ready','imported') -or $b.source.distroName -cne ('CastLink-Server-'+$b.source.installationId.Substring(0,12))){throw 'Unsupported removal bundle'}
  $seen=@{};foreach($e in @($b.files|Where-Object {$_})){if($seen.ContainsKey($e.file)){throw 'Duplicate bundle inventory'};$seen[$e.file]=$true;$null=Assert-CLMFile $Directory $e};if(@($b.files|Where-Object {$_.file -ceq 'distribution.tar'}).Count -ne 1){throw 'Bundle export is missing'}
  return $b
 }
@@ -296,12 +306,17 @@ function Get-CastlinkWslReleaseChoices {
   foreach($r in @($values)){if($r.draft -or $r.tag_name -cnotmatch '^server-wsl-v[0-9][A-Za-z0-9.+-]*$'){continue};$a=@($r.assets|Where-Object {$_.name -ceq 'manifest.json'});if($a.Count -ne 1 -or $a[0].digest -cnotmatch '^sha256:[a-f0-9]{64}$' -or $a[0].size -le 0 -or $a[0].size -gt 1048576){continue};[pscustomobject]@{releaseTag=$r.tag_name;prerelease=[bool]$r.prerelease;manifestSha256=$a[0].digest.Substring(7);manifestSize=[long]$a[0].size;label=($r.tag_name+$(if($r.prerelease){' (prerelease)'}else{''}))}}
  }finally{if($reader){$reader.Dispose()};if($response){$response.Dispose()}}
 }
-function Receive-CastlinkWslReleaseManifest($Choice){
+function Receive-CastlinkWslReleaseManifest($Choice,[string]$InstallRoot){
+ if(-not $InstallRoot){throw 'Select an exact installation before choosing a release'}
+ $state=Read-CLMReceipt (Get-CLMRoot $InstallRoot);$iid=if($state.logicalInstallationId){$state.logicalInstallationId}else{$state.installationId};if($iid -cnotmatch '^[a-f0-9]{32}$'){throw 'Invalid package installation namespace'}
+ $lease=Enter-CLMPackageLease
+ try{
  if($Choice.releaseTag -cnotmatch '^server-wsl-v[0-9][A-Za-z0-9.+-]*$' -or $Choice.manifestSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid explicit release selection'}
- $cache=Join-Path $env:LOCALAPPDATA ('CastLinkServer\lifecycle-packages\'+$Choice.releaseTag+'-'+$Choice.manifestSha256.Substring(0,12));Protect-CLMDirectory $cache;$p=Join-Path $cache 'manifest.json'
+ $cache=Join-Path $env:LOCALAPPDATA ('CastLinkServer/retention-packages/'+$iid+'/'+$Choice.releaseTag+'-'+$Choice.manifestSha256.Substring(0,12));Protect-CLMDirectory $cache;$p=Join-Path $cache 'manifest.json'
  if(-not (Test-Path -LiteralPath $p)){Receive-CLMAsset ('https://github.com/resokol/castlink/releases/download/'+$Choice.releaseTag+'/manifest.json') $p $Choice.manifestSize}
  if((Get-CLMHash $p) -cne $Choice.manifestSha256){throw 'Selected release manifest checksum mismatch'}
  return [pscustomobject]@{directory=$cache;manifestSha256=$Choice.manifestSha256;releaseTag=$Choice.releaseTag}
+ }finally{$lease.Dispose()}
 }
 function Copy-CLMTaskForValidation($Task){
  # Keep CIM trigger metadata intact; normalize only enabled state for validating an owned disabled task.
@@ -386,11 +401,38 @@ function Sync-CLMKeepaliveReceipt([string]$Root,$State,$Module){
  $State|Add-Member NoteProperty keepalive $keeper -Force
  return $State
 }
+function Test-CLMDistributionRunning($State){
+ $names=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--list','--running','--quiet')
+ return (($names -replace "`0",'').Split("`n").Trim() -ccontains $State.distroName)
+}
+function Get-CLMBackupTargetPolicy($State){
+ Assert-CLMGuestMarker $State
+ $probe='import subprocess; p=subprocess.run(["systemctl","is-enabled","castlink-server.target"],capture_output=True,text=True,timeout=10); assert p.stdout.strip() in ("enabled","disabled") and p.returncode in (0,1); print(p.stdout.strip())'
+ return (Invoke-CLMWsl $State @('python3','-c',$probe)).Trim()
+}
+function New-CLMBackupDirectory([string]$Path){
+ $p=Assert-CLMPath $Path
+ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+ $acl=New-Object Security.AccessControl.DirectorySecurity
+ $acl.SetOwner($sid);$acl.SetAccessRuleProtection($true,$false)
+ foreach($id in @($sid,[Security.Principal.SecurityIdentifier]::new('S-1-5-18'),[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))){$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($id,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))}
+ Initialize-CLMTransport
+ [CastLinkLifecycle.Transport]::CreatePrivateDirectory($p,$acl.GetSecurityDescriptorBinaryForm())
+ Assert-CLMBackupDirectory $p
+}
+function Assert-CLMBackupDirectory([string]$Path){
+ $p=Assert-CLMPath $Path
+ $acl=Get-Acl -LiteralPath $p
+ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+ $allowed=@($sid,'S-1-5-18','S-1-5-32-544')
+ if(-not $acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cnotin $allowed){throw 'Backup archive directory ownership or ACL changed'}
+ foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){if($rule.IsInherited -or $rule.IdentityReference.Value -cnotin $allowed -or $rule.AccessControlType -ne 'Allow'){throw 'Backup archive directory ACL changed'}}
+}
 function Invoke-CLMDefaultAdapter([string]$Name,$Ctx,$Data){
  switch($Name){
   'VerifySource' {
    $s=Read-CLMReceipt $Ctx.sourceRoot -AllowRemoved:$Ctx.recovery;Get-CLMSourcePackage $Ctx $s;$Ctx.sourceModule=Import-CLMInstaller $Ctx.sourceInstaller
-   if(-not $Ctx.recovery){Assert-CLMGuestMarker $s}
+   if(-not $Ctx.recovery -and -not $Ctx.backupRequested){Assert-CLMGuestMarker $s}
    return $s
   }
   'VerifyTarget' {Receive-CLMTarget $Ctx;return Assert-CLMTarget $Ctx.targetDirectory $Ctx.manifestSha256 $Ctx.source.releaseTag}
@@ -408,7 +450,41 @@ function Invoke-CLMDefaultAdapter([string]$Name,$Ctx,$Data){
   }
   'DisableSourceTask' {if($Ctx.task.exists){$null=Invoke-CLMDefaultAdapter 'SourceTask' $Ctx $null;Disable-ScheduledTask -TaskName $Ctx.task.spec.taskName -TaskPath $Ctx.task.spec.taskPath|Out-Null}}
   'RestoreSourceTask' {if($Ctx.task.exists){$null=Invoke-CLMDefaultAdapter 'SourceTask' $Ctx $null;if($Ctx.task.enabled){Enable-ScheduledTask -TaskName $Ctx.task.spec.taskName -TaskPath $Ctx.task.spec.taskPath|Out-Null}}}
-  'StopSource' {Stop-CLMServices $Ctx.source;$maintenance=Copy-CLMObject $Ctx.source;$maintenance.phase='maintenance';$maintenance|Add-Member NoteProperty maintenanceTransaction $Ctx.id -Force;Invoke-CLMInstaller $Ctx.sourceModule {param($d);Stop-CastlinkKeepalive $d.root $d.s} @{root=$Ctx.sourceRoot;s=$maintenance}}
+  'BackupSourceState' {
+   if(-not (Test-CLMDistributionRunning $Ctx.source)){return [pscustomobject]@{running=$false;distributionRunning=$false}}
+   Assert-CLMGuestMarker $Ctx.source
+   $status=Invoke-CLMWsl $Ctx.source @('/usr/local/bin/castlink-server','status')|ConvertFrom-Json
+   if($status.ready -ne $true -and $status.stopped -ne $true){throw 'Backup source running state is uncertain'}
+   return [pscustomobject]@{running=($status.ready -eq $true);distributionRunning=$true}
+  }
+  'RestoreBackupStopped' {
+   if(-not $Ctx.backupStopAttempted){return}
+   if(-not $Ctx.backupTargetPolicy -and -not (Test-CLMDistributionRunning $Ctx.source)){return}
+   if(-not $Ctx.backupTargetPolicy){$Ctx.backupTargetPolicy=Get-CLMBackupTargetPolicy $Ctx.source;Save-CLMJournal $Ctx 'backup-resume-source'}
+   else{Assert-CLMGuestMarker $Ctx.source}
+   Stop-CLMServices $Ctx.source;Assert-CLMStopped $Ctx.source
+   if($Ctx.backupTargetPolicy -ceq 'enabled'){$null=Invoke-CLMWsl $Ctx.source @('systemctl','enable','castlink-server.target')}
+   if(-not $Ctx.backupSourceState.distributionRunning){$null=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--terminate',$Ctx.source.distroName);if(Test-CLMDistributionRunning $Ctx.source){throw 'Backup source stopped state was not restored'}}
+  }
+  'RestoreBackupRunningPolicy' {
+   if($Ctx.backupTargetPolicy -ceq 'disabled'){$null=Invoke-CLMWsl $Ctx.source @('systemctl','disable','castlink-server.target')}
+   if($Ctx.backupTargetPolicy -and (Get-CLMBackupTargetPolicy $Ctx.source) -cne $Ctx.backupTargetPolicy){throw 'Backup source startup policy was not restored'}
+  }
+  'AssertSourceReady' {
+   $status=Invoke-CLMWsl $Ctx.source @('/usr/local/bin/castlink-server','status')|ConvertFrom-Json
+   if(-not $status.ready -or $status.buildId -cne ($Ctx.source.releaseTag -replace '^server-wsl-v','')){throw 'Backup source readiness or exact build mismatch'}
+  }
+  'AssertBackupSourceTask' {
+   $current=Invoke-CLMDefaultAdapter 'SourceTask' $Ctx $null
+   if($current.exists -ne $Ctx.task.exists -or $current.enabled -ne $Ctx.task.enabled){throw 'Backup source scheduled task state was not restored'}
+  }
+  'VerifyBackupBundle' {Assert-CLMBackupDirectory $Ctx.bundleDirectory;Assert-CLMRestoreHelpers $Ctx -ArchiveOnly}
+  'StopSource' {
+   if($Ctx.kind -ceq 'backup'){
+    $Ctx.backupTargetPolicy=Get-CLMBackupTargetPolicy $Ctx.source
+    Save-CLMJournal $Ctx 'backup-source-policy-known'
+   }
+   Stop-CLMServices $Ctx.source;$maintenance=Copy-CLMObject $Ctx.source;$maintenance.phase='maintenance';$maintenance|Add-Member NoteProperty maintenanceTransaction $Ctx.id -Force;Invoke-CLMInstaller $Ctx.sourceModule {param($d);Stop-CastlinkKeepalive $d.root $d.s} @{root=$Ctx.sourceRoot;s=$maintenance}}
   'AssertSourceStopped' {if($Ctx.target){$i=Invoke-CLMGuest $Ctx $Ctx.source 'inspect'|ConvertFrom-Json;if(-not $i.stopped){throw 'Source stopped proof failed'}}else{Assert-CLMStopped $Ctx.source}}
   'ExportTransfer' {$null=Invoke-CLMGuest $Ctx $Ctx.source 'export' '' $Ctx.transfer}
   'ImportCandidate' {if(Test-Path -LiteralPath $Ctx.candidateRoot){throw 'Candidate directory already exists without verified marker; inspect manually'};Protect-CLMDirectory $Ctx.candidateRoot;Write-CLMJson (Join-Path $Ctx.candidateRoot 'installation.json') $Ctx.candidate;$null=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--import',$Ctx.candidate.distroName,(Join-Path $Ctx.candidateRoot 'distribution'),(Join-Path $Ctx.targetDirectory $Ctx.target.rootfs.file),'--version','2') '' '' 1048576 1800}
@@ -437,6 +513,14 @@ function Invoke-CLMDefaultAdapter([string]$Name,$Ctx,$Data){
    return $Ctx.candidate
   }
   'PublishCandidateTask' {
+   # The new pinned installer carries host housekeeping. This is independent of
+   # optional sign-in autostart; the former generation's task is retired below.
+   $retentionState=Read-CLMReceipt $Ctx.candidateRoot
+   $retentionModule=Import-CLMInstaller (Join-Path $Ctx.candidateRoot 'install-server-windows.ps1')
+   $retentionDirectory=if($Ctx.targetDirectory){$Ctx.targetDirectory}else{Join-Path $Ctx.candidateRoot 'release'}
+   $previousRoot=if($Ctx.kind -ceq 'update'){$Ctx.sourceRoot}else{''}
+   $previousPin=if($Ctx.sourceManifest){Get-CLMHash $Ctx.sourceManifest}else{''}
+   Invoke-CLMInstaller $retentionModule {param($d);if(Get-Command Register-CastlinkRetention -ErrorAction SilentlyContinue){Register-CastlinkRetention $d.root $d.s $d.directory $d.previous $d.previousPin}} @{root=$Ctx.candidateRoot;s=$retentionState;directory=$retentionDirectory;previous=$previousRoot;previousPin=$previousPin}
    if($Ctx.task.exists){
     $s=Read-CLMReceipt $Ctx.candidateRoot;$p=Join-Path $Ctx.candidateRoot 'install-server-windows.ps1';$m=Import-CLMInstaller $p
     $spec=Invoke-CLMInstaller $m {param($d);Get-CastlinkLogonTaskSpec $d.root $d.s $d.installer} @{root=$Ctx.candidateRoot;s=$s;installer=$p}
@@ -456,20 +540,30 @@ function Invoke-CLMDefaultAdapter([string]$Name,$Ctx,$Data){
   'DiscardCandidate' {$null=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--unregister',$Ctx.candidate.distroName)}
   'TerminateCandidate' {$null=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--terminate',$Ctx.candidate.distroName);$names=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--list','--running','--quiet');if(($names -replace "`0",'').Split("`n").Trim() -ccontains $Ctx.candidate.distroName){throw 'Candidate termination not confirmed'}}
   'ResumeSource' {Invoke-CLMInstaller $Ctx.sourceModule {param($d);Start-CastlinkKeepalive $d.root $d.s} @{root=$Ctx.sourceRoot;s=$Ctx.source};$null=Invoke-CLMWsl $Ctx.source @('/usr/local/bin/castlink-server','start')}
-  'CleanupSource' {Invoke-CLMDefaultAdapter 'UnregisterSource' $Ctx $null;Remove-CLMOwnedFiles $Ctx}
+  'CleanupSource' {
+   Invoke-CLMDefaultAdapter 'UnregisterSource' $Ctx $null
+   $preserve=@();$retention=if($Ctx.candidateRoot){Join-Path $Ctx.candidateRoot 'disk-retention.json'}else{''}
+   if($retention -and (Test-Path -LiteralPath $retention)){
+    $r=Read-CLMJson $retention 4194304
+    if($r.owner -cne 'castlink-wsl-retention-v1' -or $r.installationId -cne $Ctx.candidate.installationId -or $r.rootPath -cne $Ctx.candidateRoot){throw 'Candidate retention ownership mismatch'}
+    foreach($set in @($r.releases)){foreach($f in @($set.files)){$preserve+=@($f.path)}}
+   }
+   Remove-CLMOwnedFiles $Ctx $preserve
+  }
   'PreflightEntryPoint' {Get-CLMOwnedFiles $Ctx;Assert-CLMEntryPoint $Ctx}
   'PrepareEntryPoint' {Prepare-CLMEntryPoint $Ctx}
   'PublishEntryPoint' {Publish-CLMEntryPoint $Ctx}
   'RemoveOwnedFiles' {Remove-CLMOwnedFiles $Ctx}
   'CloseSourcePanel' {Close-CLMSourcePanel $Ctx}
   'UnregisterSource' {
+   Invoke-CLMInstaller $Ctx.sourceModule {param($d);if(Get-Command Unregister-CastlinkRetention -ErrorAction SilentlyContinue){Unregister-CastlinkRetention $d.root $d.s}} @{root=$Ctx.sourceRoot;s=$Ctx.source}
    # Reverify complete task evidence immediately before deletion, ownership before unregister.
    $all=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--list','--quiet');$exists=($all -replace "`0",'').Split("`n").Trim() -ccontains $Ctx.source.distroName
    if($exists){Assert-CLMGuestMarker $Ctx.source}
    if($Ctx.task.exists){$null=Invoke-CLMDefaultAdapter 'SourceTask' $Ctx $null;if(Get-ScheduledTask -TaskName $Ctx.task.spec.taskName -TaskPath $Ctx.task.spec.taskPath -ErrorAction SilentlyContinue){Unregister-ScheduledTask -TaskName $Ctx.task.spec.taskName -TaskPath $Ctx.task.spec.taskPath -Confirm:$false}}
    if($exists){$null=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--terminate',$Ctx.source.distroName);$null=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--unregister',$Ctx.source.distroName)}
   }
-  'ExportBundle' {Save-CLMBundleHelpers $Ctx $Data;$exportPath=Join-Path $Data 'distribution.tar';if(Test-Path -LiteralPath $exportPath){Remove-Item -LiteralPath (Assert-CLMPath $exportPath) -Force};$null=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--terminate',$Ctx.source.distroName);$null=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--export',$Ctx.source.distroName,(Join-Path $Data 'distribution.tar')) '' '' 1048576 1800}
+  'ExportBundle' {Save-CLMBundleHelpers $Ctx $Data;$exportPath=Join-Path $Data 'distribution.tar';if(Test-Path -LiteralPath $exportPath){if($Ctx.kind -ceq 'backup'){throw 'Backup archive path already exists'};Remove-Item -LiteralPath (Assert-CLMPath $exportPath) -Force};$null=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--terminate',$Ctx.source.distroName);$null=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--export',$Ctx.source.distroName,(Join-Path $Data 'distribution.tar')) '' '' 1048576 1800}
   'CheckIdentityConflict' {
    $all=Invoke-CLMProcess (Join-Path $env:WINDIR 'System32\wsl.exe') @('--list','--quiet')
    if(($all -replace "`0",'').Split("`n").Trim() -ccontains $Ctx.source.distroName){throw 'Restore distribution identity is already registered'}
@@ -490,7 +584,7 @@ function Invoke-CLMDefaultAdapter([string]$Name,$Ctx,$Data){
     $status=Invoke-CLMWsl $s @('/usr/local/bin/castlink-server','status')|ConvertFrom-Json
     if(-not $status.ready -or $status.buildId -cne ($s.releaseTag -replace '^server-wsl-v','')){throw 'Restored same-release readiness mismatch'}
     $pin=if($Ctx.originalSource.releaseTag -ceq $script:CLMLegacyTag){$script:CLMLegacyManifest}else{$Ctx.originalSource.nativePanel.manifestSha256};$s=Set-CLMNativeBindings $Ctx $s $status $cache (Join-Path $cache 'install-server-windows.ps1') $pin $m
-    $s.phase='ready'
+    $s.phase='ready';Write-CLMJson (Join-Path $Ctx.sourceRoot 'installation.json') $s
     if(-not $s.desiredRunning){Stop-CLMServices $s;Invoke-CLMInstaller $m {param($d);Stop-CastlinkKeepalive $d.root $d.s} @{root=$Ctx.sourceRoot;s=$s}}else{Invoke-CLMInstaller $m {param($d);Start-CastlinkKeepalive $d.root $d.s} @{root=$Ctx.sourceRoot;s=$s}}
     Invoke-CLMDefaultAdapter 'PublishCandidateTask' $Ctx $null
    }
@@ -546,7 +640,7 @@ function Get-CLMOwnedFiles($Ctx){
  if($Ctx.source.nativePanel){foreach($pair in @(@($Ctx.source.nativePanel.hostPath,$Ctx.source.nativePanel.hostSha256),@($Ctx.source.nativePanel.bindingPath,$Ctx.source.nativePanel.bindingSha256))){$p=Assert-CLMPath $pair[0];if(-not $p.StartsWith((Join-Path $Ctx.sourceRoot 'native-panel')+'\',[StringComparison]::OrdinalIgnoreCase) -or (Get-CLMHash $p) -cne $pair[1]){throw 'Source panel ownership mismatch'};$known[$p]=$pair[1]}}
  $Ctx.ownedFiles=@($known.GetEnumerator()|ForEach-Object {[pscustomobject]@{path=$_.Key;sha256=$_.Value}})
 }
-function Remove-CLMOwnedFiles($Ctx){foreach($e in @($Ctx.ownedFiles)){if(Test-Path -LiteralPath $e.path){if((Get-CLMHash $e.path) -cne $e.sha256){throw 'Owned cleanup file changed; preserved for inspection'};Remove-Item -LiteralPath $e.path -Force}}}
+function Remove-CLMOwnedFiles($Ctx,[string[]]$Preserve=@()){foreach($e in @($Ctx.ownedFiles)){if($e.path -cin $Preserve){continue};if(Test-Path -LiteralPath $e.path){if((Get-CLMHash $e.path) -cne $e.sha256){throw 'Owned cleanup file changed; preserved for inspection'};Remove-Item -LiteralPath $e.path -Force}}}
 function Assert-CLMEntryPoint($Ctx){
  $p=Join-Path $Ctx.selectedRoot 'CastLinkServer.lnk';$Ctx.entryPointBeforeHash=$null
  if(Test-Path -LiteralPath $p){$v=Read-CLMJson (Join-Path $Ctx.selectedRoot 'active-generation.json');if(-not $v.entryPointHash -or (Get-CLMHash $p) -cne $v.entryPointHash){throw 'Unknown server shortcut exists; it was preserved'};$Ctx.entryPointBeforeHash=$v.entryPointHash}
@@ -621,8 +715,8 @@ function Save-CLMBundleHelpers($Ctx,[string]$Directory){
  }
  $Ctx.bundleHelpers=@($copied.Values)
 }
-function Assert-CLMRestoreHelpers($Ctx){
- $b=$Ctx.bundleDirectory;$s=$Ctx.originalSource;$manifest=Read-CLMJson (Join-Path $b 'manifest.json');$installer=Join-Path $b 'install-server-windows.ps1'
+function Assert-CLMRestoreHelpers($Ctx,[switch]$ArchiveOnly){
+ $b=$Ctx.bundleDirectory;$s=if($ArchiveOnly){$Ctx.source}else{$Ctx.originalSource};$manifest=Read-CLMJson (Join-Path $b 'manifest.json');$installer=Join-Path $b 'install-server-windows.ps1'
  if($s.releaseTag -ceq $script:CLMLegacyTag){if((Get-CLMHash $installer) -cne $script:CLMLegacyInstaller -or (Get-CLMHash (Join-Path $b 'manifest.json')) -cne $script:CLMLegacyManifest -or $s.rootfsSha256 -cne $script:CLMLegacyRootfs){throw 'Restore legacy release pins mismatch'}}else{
   $sourcePin=if($s.releaseManifestSha256){$s.releaseManifestSha256}elseif($s.nativePanel){$s.nativePanel.manifestSha256}else{''}
   if($sourcePin -cnotmatch '^[a-f0-9]{64}$' -or (Get-CLMHash (Join-Path $b 'manifest.json')) -cne $sourcePin){throw 'Restore manifest release pin mismatch'}
@@ -630,6 +724,7 @@ function Assert-CLMRestoreHelpers($Ctx){
  }
  if($manifest.releaseTag -cne $s.releaseTag -or $manifest.channel -cne 'server-wsl' -or $manifest.rootfs.sha256 -cne $s.rootfsSha256){throw 'Restore same-release identity mismatch'}
  foreach($e in @($manifest.nativePanel.files)){$null=Assert-CLMFile $b $e}
+ if($ArchiveOnly){return}
  $base=Assert-CLMPath (Join-Path $env:LOCALAPPDATA 'CastLinkServer');if(-not $Ctx.sourceRoot.StartsWith($base+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Restore destination must be a new directory under LocalAppData\CastLinkServer'}
  $free=([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Ctx.sourceRoot))).AvailableFreeSpace;$archive=(Get-Item -LiteralPath (Join-Path $b 'distribution.tar')).Length;if($free -lt ($archive*2+2147483648L)){throw 'Insufficient restore disk space'}
 }
@@ -662,7 +757,7 @@ function Start-CLMRestore([string]$Root,[string]$BundleDirectory,[scriptblock]$A
  try{Write-CLMJson (Join-Path $Root 'installation.json') $source;Save-CLMJournal $ctx 'restore-prepared';Write-CLMJson (Join-Path $Root 'maintenance-transaction.json') ([ordered]@{schemaVersion=1;selectedRoot=$Root;id=$ctx.id;journal=$ctx.journal});return Complete-CLMRestore $ctx}finally{$lease.Dispose()}
 }
 function Invoke-CLMAdapter($Ctx,[string]$Name,$Data=$null){if($Ctx.adapter){return & $Ctx.adapter $Name $Ctx $Data};return Invoke-CLMDefaultAdapter $Name $Ctx $Data}
-function Save-CLMJournal($Ctx,[string]$Phase){$Ctx.phase=$Phase;$saved=@{};foreach($k in $Ctx.Keys){if($k -notin @('adapter','progress','sourceModule')){$saved[$k]=$Ctx[$k]}};Write-CLMJson $Ctx.journal $saved; if($Ctx.progress){& $Ctx.progress $Phase|Out-Null}}
+function Save-CLMJournal($Ctx,[string]$Phase){$Ctx.retentionManaged=$true;$Ctx.phase=$Phase;$saved=@{};foreach($k in $Ctx.Keys){if($k -notin @('adapter','progress','sourceModule')){$saved[$k]=$Ctx[$k]}};Write-CLMJson $Ctx.journal $saved; if($Ctx.progress){& $Ctx.progress $Phase|Out-Null}}
 function Get-CLMJournal([string]$Root){$Root=Assert-CLMPath $Root;$p=Join-Path $Root 'maintenance-transaction.json';if(-not (Test-Path -LiteralPath $p)){throw 'No maintenance journal for selected server'};$v=Read-CLMJson $p;if($v.schemaVersion -ne 1 -or $v.selectedRoot -cne $Root){throw 'Invalid maintenance journal pointer'};$j=Read-CLMJson $v.journal;if($j.schemaVersion -ne 1 -or $j.selectedRoot -cne $Root -or $j.id -cne $v.id -or $j.journal -cne $v.journal){throw 'Maintenance journal identity mismatch'};return $j}
 function Complete-CLMUpdate($Ctx){
  # Commit intent is durable BEFORE any entry point/task or gate can expose candidate.
@@ -702,9 +797,50 @@ function Retire-CLMDiscardedCandidate($Ctx){
  $s=Read-CLMCandidateHostReceipt $Ctx
  if($s.phase -cne 'removed'){$s.phase='removed';Write-CLMJson (Join-Path $Ctx.candidateRoot 'installation.json') $s}
 }
+function Complete-CLMBackup($Ctx){
+ if($Ctx.phase -ne 'prepared'){
+  Save-CLMJournal $Ctx 'backup-resume-source'
+  $Ctx.source=Sync-CLMKeepaliveReceipt $Ctx.sourceRoot $Ctx.source $Ctx.sourceModule
+  Write-CLMJson (Join-Path $Ctx.sourceRoot 'installation.json') $Ctx.source
+  if($Ctx.backupSourceState.running){
+   Invoke-CLMAdapter $Ctx 'ResumeSource'|Out-Null
+   Invoke-CLMAdapter $Ctx 'AssertSourceReady'|Out-Null
+   Invoke-CLMAdapter $Ctx 'RestoreBackupRunningPolicy'|Out-Null
+  }else{Invoke-CLMAdapter $Ctx 'RestoreBackupStopped'|Out-Null}
+  Invoke-CLMAdapter $Ctx 'RestoreSourceTask'|Out-Null
+  Invoke-CLMAdapter $Ctx 'AssertBackupSourceTask'|Out-Null
+ }
+ $valid=$false
+ if($Ctx.bundleManifestHash){
+  try{
+   $published=Join-Path $Ctx.bundleDirectory 'bundle.json'
+   if((Get-CLMHash $published) -cne $Ctx.bundleManifestHash){throw 'Backup manifest hash changed'}
+   $null=Read-CLMBundle $Ctx.bundleDirectory
+   Invoke-CLMAdapter $Ctx 'VerifyBackupBundle'|Out-Null
+   $valid=$true
+  }catch{Write-Warning 'Backup archive is unverified; restoring only the source'}
+ }
+ Save-CLMJournal $Ctx $(if($valid){'completed'}else{'rolled-back'})
+ return $Ctx
+}
+function Export-CLMBackup($Ctx){
+ Save-CLMJournal $Ctx 'export-bundle'
+ if(-not $Ctx.adapter){Assert-CLMBackupDirectory $Ctx.bundleDirectory}
+ Invoke-CLMAdapter $Ctx 'ExportBundle' $Ctx.bundleDirectory|Out-Null
+ $p=Assert-CLMPath (Join-Path $Ctx.bundleDirectory 'distribution.tar')
+ $bundle=[ordered]@{schemaVersion=1;kind='castlink-wsl-full-export';source=$Ctx.source;task=$Ctx.task;files=@([ordered]@{file='distribution.tar';sha256=(Get-CLMHash $p);size=(Get-Item -LiteralPath $p).Length})+@($Ctx.bundleHelpers|Where-Object {$_})}
+ $pending=Assert-CLMPath (Join-Path $Ctx.bundleDirectory 'bundle.pending.json')
+ Write-CLMJson $pending $bundle
+ $null=Read-CLMBundle $Ctx.bundleDirectory 'bundle.pending.json'
+ Invoke-CLMAdapter $Ctx 'VerifyBackupBundle'|Out-Null
+ $Ctx.bundleManifestHash=Get-CLMHash $pending
+ Save-CLMJournal $Ctx 'backup-publish-bundle'
+ [IO.File]::Move($pending,(Assert-CLMPath (Join-Path $Ctx.bundleDirectory 'bundle.json')))
+}
 function Recover-CLMTransaction($Ctx){
  if($Ctx.phase -in @('completed','removed','rolled-back','restored')){if($Ctx.kind -ceq 'update' -and $Ctx.phase -ceq 'rolled-back'){Retire-CLMDiscardedCandidate $Ctx};return $Ctx}
  if($Ctx.kind -ceq 'update' -and $Ctx.phase -in @('commit-decided','gate-open-attempted','committed')){return Complete-CLMUpdate $Ctx}
+ if($Ctx.kind -ceq 'backup'){return Complete-CLMBackup $Ctx}
  if($Ctx.kind -ceq 'remove'){return Complete-CLMRemove $Ctx}
  if($Ctx.kind -ceq 'restore'){return Complete-CLMRestore $Ctx}
  $hasCandidate=Invoke-CLMAdapter $Ctx 'CandidateOwned'
@@ -729,20 +865,28 @@ function Complete-CLMRemove($Ctx){
  if($Ctx.bundleDirectory){if((Get-CLMHash (Join-Path $Ctx.bundleDirectory 'bundle.json')) -cne $Ctx.bundleManifestHash){throw 'Validated removal bundle changed; source preserved'};$null=Read-CLMBundle $Ctx.bundleDirectory}
  Save-CLMJournal $Ctx 'unregister-source';Invoke-CLMAdapter $Ctx 'UnregisterSource'|Out-Null;Invoke-CLMAdapter $Ctx 'RemoveOwnedFiles'|Out-Null;$removed=Copy-CLMObject $Ctx.source;$removed.phase='removed';Write-CLMJson (Join-Path $Ctx.sourceRoot 'installation.json') $removed;Save-CLMJournal $Ctx 'removed';return $Ctx
 }
+function Enter-CLMPackageLease {
+ $base=Assert-CLMPath (Join-Path $env:LOCALAPPDATA 'CastLinkServer');if(-not (Test-Path -LiteralPath $base)){Protect-CLMDirectory $base}
+ $path=Assert-CLMPath (Join-Path $base '.package-operation.lock')
+ try{return [IO.File]::Open($path,'OpenOrCreate','ReadWrite','None')}catch{throw 'Another CastLink shared package operation is running'}
+}
 function Invoke-CastlinkMaintenance {
- [CmdletBinding()]param([Parameter(Position=0)][ValidateSet('List','Check','Update','Remove','Restore','Recover')][string]$Action='List',[Parameter(Position=1)][string]$InstallRoot,[string]$TargetDirectory,[string]$ExpectedManifestSha256,[string]$Confirmation,[string]$BundleDirectory,[switch]$EraseData,[scriptblock]$Adapter,[scriptblock]$Progress)
+ [CmdletBinding()]param([Parameter(Position=0)][ValidateSet('List','Check','Update','Backup','Remove','Restore','Recover')][string]$Action='List',[Parameter(Position=1)][string]$InstallRoot,[string]$TargetDirectory,[string]$ExpectedManifestSha256,[string]$Confirmation,[string]$BundleDirectory,[switch]$EraseData,[scriptblock]$Adapter,[scriptblock]$Progress)
+ if($Action -ceq 'Backup' -and (-not $BundleDirectory -or $EraseData)){throw 'Choose a new backup bundle directory without -EraseData'}
  if($Action -ceq 'Remove' -and -not $BundleDirectory -and -not $EraseData){throw 'Choose an archive directory or explicit -EraseData'}
  if($Action -ceq 'Remove' -and $BundleDirectory -and $EraseData){throw 'Choose archive or erase, not both'}
  if($Action -ceq 'List'){return Get-CastlinkMaintenanceInstallations}
  if(-not $InstallRoot){throw 'Select an exact installation root'};$selected=Assert-CLMPath $InstallRoot
  if($Action -ceq 'Restore'){return Start-CLMRestore -Root $selected -BundleDirectory $BundleDirectory -Adapter $Adapter -Progress $Progress}
  if($Action -ceq 'Recover'){$old=Get-CLMJournal $selected;if($old.phase -in @('completed','removed','rolled-back','restored') -and -not ($old.kind -ceq 'update' -and $old.phase -ceq 'rolled-back' -and (Test-Path -LiteralPath $old.candidateRoot))){return $old};$root=$old.sourceRoot}else{$root=Get-CLMRoot $selected}
- $ctx=@{schemaVersion=1;selectedRoot=$selected;sourceRoot=$root;targetDirectory=$TargetDirectory;manifestSha256=$ExpectedManifestSha256;adapter=$Adapter;progress=$Progress;sourceModule=$null;stagingId=[guid]::NewGuid().ToString('N');recovery=($Action -ceq 'Recover')}
+ $ctx=@{schemaVersion=1;selectedRoot=$selected;sourceRoot=$root;targetDirectory=$TargetDirectory;manifestSha256=$ExpectedManifestSha256;adapter=$Adapter;progress=$Progress;sourceModule=$null;stagingId=[guid]::NewGuid().ToString('N');recovery=($Action -ceq 'Recover');backupRequested=($Action -ceq 'Backup')}
  $locks=New-Object Collections.Generic.List[IDisposable]
  try{
   if($Action -cne 'Check'){
    try{$locks.Add([IO.File]::Open((Join-Path $selected 'maintenance.lock'),'OpenOrCreate','ReadWrite','None'));$locks.Add([IO.File]::Open((Join-Path $root 'operation.lock'),'OpenOrCreate','ReadWrite','None'))}catch{throw 'Maintenance/operation lock is owned by another process'}
   }
+  $locks.Add((Enter-CLMPackageLease))
+  if($Action -ceq 'Backup' -and (Get-CLMRoot $selected) -cne $root){throw 'Selected active installation changed; rerun Backup for the active installation'}
   if($Action -ceq 'Recover' -and $old.kind -ceq 'restore'){$ctx.source=$old.source}else{$ctx.source=Invoke-CLMAdapter $ctx 'VerifySource'}
   if($Action -ceq 'Recover'){
    if($old.kind -cne 'restore' -and ($ctx.source.installationId -cne $old.source.installationId -or $ctx.source.releaseTag -cne $old.source.releaseTag -or $ctx.source.rootfsSha256 -cne $old.source.rootfsSha256)){throw 'Recovery source identity changed; preserved for manual inspection'}
@@ -750,7 +894,7 @@ function Invoke-CastlinkMaintenance {
    $candidateLease=Get-CLMCandidateLease $ctx;if($candidateLease){$locks.Add($candidateLease)}
    return Recover-CLMTransaction $ctx
   }
-  if($Action -ceq 'Update' -or $Action -ceq 'Remove'){
+  if($Action -in @('Update','Remove','Backup')){
    if($Confirmation -cne $ctx.source.distroName){throw 'Exact server name confirmation required'}
    if(Test-Path -LiteralPath (Join-Path $selected 'maintenance-transaction.json')){$prior=Get-CLMJournal $selected;if($prior.phase -notin @('completed','removed','rolled-back','restored')){throw 'Pending maintenance transaction; Recover first'}}
   }
@@ -762,14 +906,51 @@ function Invoke-CastlinkMaintenance {
    $ctx.freeBytes=Invoke-CLMAdapter $ctx 'FreeBytes';if($ctx.freeBytes -lt $ctx.requiredBytes){throw 'Insufficient disk space before maintenance'}
    if($Action -ceq 'Check'){return [pscustomobject]@{source=$ctx.source;target=$ctx.target;requiredBytes=$ctx.requiredBytes;freeBytes=$ctx.freeBytes;stagingId=$ctx.stagingId}}
   }
+  if($Action -ceq 'Backup'){
+   if($ctx.source.phase -cne 'ready'){throw 'Backup requires an initialized ready source receipt'}
+   $ctx.backupSourceState=Invoke-CLMAdapter $ctx 'BackupSourceState'
+   if($ctx.backupSourceState.running -isnot [bool] -or $ctx.backupSourceState.distributionRunning -isnot [bool]){throw 'Backup source running state is uncertain'}
+  }
   $ctx.task=Invoke-CLMAdapter $ctx 'SourceTask';$ctx.id=$ctx.stagingId;$ctx.kind=$Action.ToLowerInvariant()
   $ctx.directory=Join-Path (Get-CLMStorageRoot $root) ('lifecycle-transactions\'+$ctx.id);if($Adapter){[void][IO.Directory]::CreateDirectory($ctx.directory)}else{Protect-CLMDirectory $ctx.directory}
   $ctx.journal=Join-Path $ctx.directory 'journal.json';$ctx.transfer=Join-Path $ctx.directory 'transfer.tar';$ctx.bundleDirectory=$BundleDirectory
-  if($BundleDirectory){$BundleDirectory=Assert-CLMPath $BundleDirectory;$ctx.bundleDirectory=$BundleDirectory;if($BundleDirectory -ieq $root -or $BundleDirectory.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Bundle must be outside selected installation'};if(Test-Path -LiteralPath $BundleDirectory){throw 'Bundle destination must be new'};if($Adapter){[void][IO.Directory]::CreateDirectory($BundleDirectory)}else{Protect-CLMDirectory $BundleDirectory}}
+  if($BundleDirectory){
+   $BundleDirectory=Assert-CLMPath $BundleDirectory;$ctx.bundleDirectory=$BundleDirectory
+   $separator=[IO.Path]::DirectorySeparatorChar
+   if($BundleDirectory -ieq $root -or $BundleDirectory.StartsWith($root+$separator,[StringComparison]::OrdinalIgnoreCase)){throw 'Bundle must be outside selected installation'}
+   if(Test-Path -LiteralPath $BundleDirectory){throw 'Bundle destination must be new'}
+   if($Action -ceq 'Backup'){
+    if($BundleDirectory -ieq $selected -or $BundleDirectory.StartsWith($selected+$separator,[StringComparison]::OrdinalIgnoreCase)){throw 'Backup bundle must be outside selected installation'}
+    $parent=Split-Path $BundleDirectory -Parent
+    if(-not (Test-Path -LiteralPath $parent -PathType Container)){throw 'Backup destination parent must already exist'}
+    if($Adapter){New-Item -ItemType Directory -Path $BundleDirectory -ErrorAction Stop|Out-Null}else{New-CLMBackupDirectory $BundleDirectory}
+   }elseif($Adapter){[void][IO.Directory]::CreateDirectory($BundleDirectory)}else{Protect-CLMDirectory $BundleDirectory}
+  }
   if($Action -ceq 'Update'){$cid=[guid]::NewGuid().ToString('N');$ctx.candidateRoot=Join-Path (Get-CLMStorageRoot $root) ('lifecycle-generations\'+$cid);$ctx.candidate=[pscustomobject]@{schemaVersion=1;installationId=$cid;distroName=('CastLink-Server-'+$cid.Substring(0,12));rootPath=$ctx.candidateRoot;releaseTag=$ctx.target.releaseTag;repository='resokol/castlink';rootfsSha256=$ctx.target.rootfs.sha256;releaseManifestSha256=$ctx.manifestSha256;phase='imported';logicalInstallationId=$(if($ctx.source.logicalInstallationId){$ctx.source.logicalInstallationId}else{$ctx.source.installationId});desiredRunning=[bool]$ctx.source.desiredRunning;autoStartAtLogon=[bool]$ctx.source.autoStartAtLogon}}
   if($ctx.candidate -and $ctx.source.PSObject.Properties['logonTaskMode']){$ctx.candidate|Add-Member NoteProperty logonTaskMode $ctx.source.logonTaskMode -Force}
   Invoke-CLMAdapter $ctx 'PreflightEntryPoint'|Out-Null
   Save-CLMJournal $ctx 'prepared';Write-CLMJson (Join-Path $selected 'maintenance-transaction.json') ([ordered]@{schemaVersion=1;selectedRoot=$selected;id=$ctx.id;journal=$ctx.journal})
+  if($Action -ceq 'Backup'){
+   try{
+    Save-CLMJournal $ctx 'backup-hold-source'
+    $maintenance=Copy-CLMObject $ctx.source;$maintenance.phase='maintenance';$maintenance|Add-Member NoteProperty maintenanceTransaction $ctx.id -Force
+    Write-CLMJson (Join-Path $root 'installation.json') $maintenance
+    Invoke-CLMAdapter $ctx 'DisableSourceTask'|Out-Null
+    Invoke-CLMAdapter $ctx 'CloseSourcePanel'|Out-Null
+    $ctx.backupStopAttempted=$true
+    Save-CLMJournal $ctx 'backup-stop-source'
+    Invoke-CLMAdapter $ctx 'StopSource'|Out-Null
+    Invoke-CLMAdapter $ctx 'AssertSourceStopped'|Out-Null
+    Export-CLMBackup $ctx
+   }catch{
+    $failure=$_
+    try{$null=Complete-CLMBackup $ctx}catch{Write-Warning 'Source restoration is pending; run Recover for this installation'}
+    throw $failure
+   }
+   $outcome=Complete-CLMBackup $ctx
+   if($outcome.phase -cne 'completed'){throw 'Backup bundle is unverified; source restoration completed'}
+   return $outcome
+  }
   # Legacy RC rejects maintenance phase before Start/Install. Persist it under its own operation.lock.
   $maintenance=Copy-CLMObject $ctx.source;$maintenance.phase='maintenance';$maintenance|Add-Member NoteProperty maintenanceTransaction $ctx.id -Force;Write-CLMJson (Join-Path $root 'installation.json') $maintenance
   Save-CLMJournal $ctx 'disable-source-task';Invoke-CLMAdapter $ctx 'DisableSourceTask'|Out-Null

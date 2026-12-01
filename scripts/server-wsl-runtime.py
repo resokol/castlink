@@ -171,7 +171,10 @@ def configs(state, credentials, local_ipv4s, gate=None):
       'CASTLINK_NODE_SECRET': c['nodeSecret'], 'CASTLINK_NODE_TYPE': 'self-hosted', 'CASTLINK_ENFORCE_NODE_ADMISSION': '1',
       'CASTLINK_LICENSE_ENFORCE': '0', 'CASTLINK_CONTROL_PLANE_URL': '', 'CASTLINK_LICENSE_SERVICE_URL': '',
       'STUDIOLINK_TRANSFER_ORIGIN': s['origin'], 'STUDIOLINK_TRANSFER_SERVER_ID': s['nodeId'],
-      'ROOM_CREATION_PASSWORD_SHA256': s['roomCreationPasswordHash']}
+      'ROOM_CREATION_PASSWORD_SHA256': s['roomCreationPasswordHash'],
+      'CASTLINK_TURN_ENDPOINT_HOST': s['turnHost'], 'CASTLINK_TURN_LOCAL_HOST': '127.0.0.1'}
+    if not s['publicHttps']:
+        env['CASTLINK_TURN_HEALTH_CA_FILE'] = str(STATE / 'data/server-origin-ca.pem')
     livekit = {'port': 7880, 'log_level': 'info', 'rtc': {'tcp_port': 7881, 'udp_port': 7882, 'use_external_ip': False,
        'node_ip': s['mediaIp'], 'enable_loopback_candidate': ipaddress.ip_address(s['mediaIp']).is_loopback},
        'keys': {c['livekitKey']: c['livekitSecret']}, 'turn': {'enabled': True, 'domain': s['turnHost'], 'udp_port': 3478,
@@ -243,6 +246,15 @@ def local_ipv4_addresses():
         raise ValueError('Local IPv4 inventory is unavailable or invalid; runtime configuration was not changed') from None
 
 
+def matches_generated_config(name, current, generated):
+    if current == generated: return True
+    if name != 'web.env': return False
+    # Accept the previous exact renderer output. Custom values still fail the check.
+    diagnostic_keys = {'CASTLINK_TURN_ENDPOINT_HOST', 'CASTLINK_TURN_LOCAL_HOST', 'CASTLINK_TURN_HEALTH_CA_FILE'}
+    legacy = ''.join(line for line in generated.splitlines(keepends=True) if line.partition('=')[0] not in diagnostic_keys)
+    return current == legacy
+
+
 def materialize(state):
     local_ipv4s = local_ipv4_addresses()
     CONFIG.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -251,7 +263,7 @@ def materialize(state):
     for name, value in values.items():
         target = CONFIG / name
         if target.exists():
-            if target.read_text() != value: raise ValueError('Existing runtime configuration differs; it was not overwritten: ' + name)
+            if not matches_generated_config(name, target.read_text(), value): raise ValueError('Existing runtime configuration differs; it was not overwritten: ' + name)
         else:
             write_private(target, value)
             account = pwd.getpwnam(owners[name]); os.chown(target, account.pw_uid, account.pw_gid)

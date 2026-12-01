@@ -44,6 +44,18 @@ try {
   assert.match(ok.stdout, /"ok":true/);
   assert.doesNotMatch(ok.stdout, /test-password|test-secret|session-secret|data-key/);
 
+  for (const [value, backend] of [["", "json"], [" POSTGRES ", "postgres"]]) {
+    fs.writeFileSync(path.join(temp, "web.env"), web.replace("CASTLINK_STORAGE_BACKEND=json", `CASTLINK_STORAGE_BACKEND=${value}`));
+    const result = run("studiolink_web:1.0.0-deadbee");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).storageBackend, backend);
+  }
+  fs.writeFileSync(path.join(temp, "web.env"), web.replace("CASTLINK_STORAGE_BACKEND=json", "CASTLINK_STORAGE_BACKEND=   "));
+  const whitespace = run("studiolink_web:1.0.0-deadbee");
+  assert.notEqual(whitespace.status, 0);
+  assert.match(whitespace.stderr, /Unsupported CASTLINK_STORAGE_BACKEND/i);
+  fs.writeFileSync(path.join(temp, "web.env"), web);
+
   const latest = run("studiolink_web:latest");
   assert.notEqual(latest.status, 0);
   assert.match(latest.stderr + latest.stdout, /must not use latest/);
@@ -66,7 +78,9 @@ try {
   assert.match(pgBackup, /sha256sum/);
   assert.match(pgRestore, /--confirm-replace/);
   assert.match(pgRestore, /refusing restore while studiolink-web is running/);
-  assert.match(pgRestore, /pg_restore --clean --if-exists --create/);
+  assert.match(pgRestore, /pg_restore --single-transaction --exit-on-error/);
+  assert.match(pgRestore, /ALTER DATABASE :"candidate" RENAME TO :"destination"/);
+  assert.doesNotMatch(pgRestore, /pg_restore[^\n]*--create/);
   assert.doesNotMatch(update, /storage-backup|postgres-backup|BACKUP_ROOT|pre-update-/);
   assert.ok(update.indexOf('curl -fsS') < update.indexOf('docker image rm'), 'Retire previous images only after HTTP success');
   assert.doesNotMatch(update, /(?:image|system) prune|image rm --force/);

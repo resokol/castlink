@@ -6,7 +6,7 @@ assert.match(studio,/<StatisticsDashboard studioId=\{studioId\}/);
 assert.match(studio,/guest=\{g\}\s+outputSnapshot=\{outputSnapshot\}\s+studioId=\{studioId\}/);
 assert.match(card,/<ParticipantRenameButton studioId=\{studioId\} roomName=\{roomName\}/);
 assert.match(panel,/\?studioId=\$\{encodeURIComponent\(studioId\)\}&room=.*source=screen/);
-assert.match(output,/api\/token\?studioId=\$\{encodeURIComponent\(studioId\)\}/);
+assert.match(output,/new URLSearchParams\(\{\s*studioId,\s*room:\s*roomName,/);
 assert.match(output,/castlink-output-access:\$\{studioId\}/);
 assert.match(panel,/return startRoomTelemetry\(room, roomName, telemetryToken.current/);
 assert.match(panel,/authorization: `Bearer \$\{sessionHttpBearer\(token\)\}`/);

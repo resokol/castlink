@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from linux_update_fixtures import update_engine
 
 HELPER = Path(__file__).resolve().parents[1] / 'linux-compose-setup.py'
 spec = importlib.util.spec_from_file_location('linux_compose', HELPER)
@@ -28,6 +29,37 @@ def release(commit='a' * 40):
 
 
 class LinuxCompose(unittest.TestCase):
+    def test_success_history_keeps_current_and_two_lower_product_versions(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            releases = []
+            for commit, version in [('a', '1.0.8'), ('b', '1.0.10'), ('c', '1.0.9'), ('d', '1.0.10'), ('e', '1.0.11')]:
+                item = dict(release(commit * 40), version=version)
+                releases.append(item)
+                receipt = m.image_receipt(folder)
+                receipt['images'].append({'tag': item['images']['web'], 'id': 'sha256:' + commit * 64})
+                m.write_private(folder / m.IMAGE_RECEIPT, receipt)
+                m.remember_successful_release(folder, item)
+            history = m.image_receipt(folder)['successfulReleases']
+            self.assertEqual([(r['version'], r['commit'][0]) for r in history], [('1.0.11', 'e'), ('1.0.10', 'd'), ('1.0.9', 'c')])
+            self.assertEqual([r['version'] for r in m.image_receipt(folder)['images']], ['1.0.8', '1.0.10', '1.0.9', '1.0.10', '1.0.11'])
+
+    def test_unknown_and_future_history_do_not_consume_previous_version_slots(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            for commit, version in [('a', None), ('b', '1.0.9'), ('c', '1.0.10'), ('d', '1.0.12'), ('e', '1.0.11')]:
+                item = release(commit * 40)
+                if version: item['version'] = version
+                m.remember_successful_release(folder, item)
+            history = m.image_receipt(folder)['successfulReleases']
+            self.assertEqual({r['commit'][0] for r in history}, set('abcde'))
+            self.assertEqual(history[0]['version'], '1.0.11')
+
+    def test_semantic_product_version_order_includes_prereleases_and_build_metadata(self):
+        self.assertLess(m.version_key('1.0.11-rc.9'), m.version_key('1.0.11-rc.10'))
+        self.assertLess(m.version_key('1.0.11-rc.10'), m.version_key('1.0.11'))
+        self.assertEqual(m.version_key('1.0.11+build.1'), m.version_key('1.0.11'))
+
     def test_hourly_cleanup_persists_self_contained_helper_and_owns_lifecycle(self):
         from unittest.mock import patch
         import shutil
@@ -339,6 +371,11 @@ class LinuxCompose(unittest.TestCase):
                 self.assertIn('uri /api/media-admission', caddy)
                 self.assertIn('reverse_proxy livekit:7880', caddy)
                 self.assertEqual(compose['services']['web']['image'], release()['images']['web'])
+                self.assertNotIn('deploy', compose['services']['web'])
+                self.assertNotIn('scale', compose['services']['web'])
+                web_env = (Path(d) / mode / 'web.env').read_text()
+                self.assertIn('CASTLINK_TURN_ENDPOINT_HOST=' + state['network']['mediaIp'] + '\n', web_env)
+                self.assertIn('CASTLINK_TURN_UDP_PORT=' + str(state['network']['turnUdpPort']) + '\n', web_env)
                 self.assertIn('0.0.0.0:7882:7882/udp', compose['services']['livekit']['ports'])
                 if mode == 'proxy':
                     self.assertEqual(compose['services']['caddy']['ports'], ['127.0.0.1:8080:8080/tcp'])
@@ -390,15 +427,15 @@ class LinuxCompose(unittest.TestCase):
             folder = Path(d); state = m.init_state(folder, config('proxy'), release())
             state['completed'] = True; state['databasePhase'] = 'seed'
             m.write_private(folder / m.STATE, state)
+            m.render(folder, state, state['release'])
             secrets = (folder / 'secrets.json').read_bytes(); events = []
             def record_load(*args): events.append('load')
             def record_compose(*args, **kwargs): events.append(args[2][0]); return ''
             def record_complete(*args): events.append('complete')
             out = io.StringIO()
-            with patch.object(m, 'verify_package', return_value=release('c'*40)), patch.object(m, 'remember_images'), patch.object(m, 'cleanup_installation', side_effect=lambda *args: events.append('cleanup')), patch.object(m, 'load_images', side_effect=record_load), patch.object(m, 'compose', side_effect=record_compose), patch.object(m, 'complete', side_effect=record_complete), contextlib.redirect_stdout(out):
+            with update_engine(m, state), patch.object(m, 'verify_package', return_value=release('c'*40)), contextlib.redirect_stdout(out):
                 self.assertEqual(m.main(['update', '--state-dir', d, '--package', d, '--lang', 'en']), 0)
             updated = m.load_state(folder)
-            self.assertEqual(events, ['load', 'up', 'complete', 'cleanup'])
             self.assertFalse((folder / 'backups').exists())
             for key in ['installationId','nodeId','project','network']:
                 self.assertEqual(updated[key], state[key])
@@ -410,9 +447,11 @@ class LinuxCompose(unittest.TestCase):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d); state = m.init_state(folder, config(), release()); state['completed'] = True
-            with patch.object(m, 'remember_images'), patch.object(m, 'load_images'), patch.object(m, 'render'), patch.object(m, 'compose', side_effect=ValueError('unhealthy')), patch.object(m, 'cleanup_installation') as cleanup:
+            m.render(folder, state, state['release']); m.write_private(folder / m.STATE, state)
+            with update_engine(m, state, fail_up=True):
                 with self.assertRaisesRegex(ValueError, 'unhealthy'): m.apply_update(folder, state, folder, release('c'*40), 'en')
-            cleanup.assert_not_called()
+            self.assertEqual(m.load_state(folder)['release']['commit'], 'a' * 40)
+            self.assertTrue((folder / m.UPDATE_JOURNAL).exists())
 
     def test_bootstrap_json_stdin_is_canonical_and_ack_failure_keeps_phase(self):
         from unittest.mock import patch

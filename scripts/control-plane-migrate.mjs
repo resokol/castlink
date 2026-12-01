@@ -6,12 +6,18 @@ import { createRequire } from "node:module";
 const require = createRequire(new URL("../apps/web/package.json", import.meta.url));
 const pg = require("pg");
 
-const connectionString = process.env.CASTLINK_CONTROL_PLANE_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
+const args = process.argv.slice(2);
+const cluster = args.length === 1 && args[0] === "--cluster-studio-activity";
+if (args.length && !cluster) throw new Error("Usage: node scripts/control-plane-migrate.mjs [--cluster-studio-activity]");
+const explicitControl = process.env.CASTLINK_CONTROL_PLANE_DATABASE_URL?.trim();
+if (cluster && !explicitControl) throw new Error("Cluster migration requires an explicit CASTLINK_CONTROL_PLANE_DATABASE_URL");
+const connectionString = explicitControl || process.env.DATABASE_URL?.trim();
 if (!connectionString) throw new Error("CASTLINK_CONTROL_PLANE_DATABASE_URL or DATABASE_URL is required");
 
 const migrationsDir = path.resolve(process.cwd(), "infrastructure/control-plane");
 const files = (await readdir(migrationsDir)).filter(name => /^\d+.*\.sql$/.test(name)).sort();
 if (!files.length) throw new Error("No control-plane migrations found");
+if (cluster) files.push("cluster-studio-activity.sql");
 
 const pool = new pg.Pool({
   connectionString,

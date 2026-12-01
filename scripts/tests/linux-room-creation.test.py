@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from linux_update_fixtures import update_engine
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('linux_creation', Path(__file__).resolve().parents[1] / 'linux-compose-setup.py')
@@ -73,14 +74,14 @@ class LinuxRoomCreation(unittest.TestCase):
             self.assertIn('ROOM_CREATION_PASSWORD_SHA256=' + saved, (folder / 'web.env').read_text())
             self.assertEqual((folder / 'secrets.json').read_bytes(), original_secrets)
 
-    def test_uppercase_manual_hash_remains_valid_and_is_normalized_on_import(self):
+    def test_uppercase_manual_hash_normalizes_state_without_rewriting_existing_env(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory); state = m.init_state(folder, config(), release())
             (folder / 'web.env').write_text('ROOM_CREATION_PASSWORD_SHA256=' + 'ABCDEF12' * 8 + '\n')
             m.render(folder, state, release())
             expected = 'abcdef12' * 8
             self.assertEqual(m.load_state(folder)['roomCreationPasswordHash'], expected)
-            self.assertIn('ROOM_CREATION_PASSWORD_SHA256=' + expected, (folder / 'web.env').read_text())
+            self.assertIn('ROOM_CREATION_PASSWORD_SHA256=' + expected.upper(), (folder / 'web.env').read_text())
             (folder / 'web.env').write_text('ROOM_CREATION_PASSWORD_SHA256=' + expected.upper() + '\n')
             m.render(folder, state, release())
             self.assertEqual(m.load_state(folder)['roomCreationPasswordHash'], expected)
@@ -196,7 +197,8 @@ class LinuxRoomCreation(unittest.TestCase):
             for name, content in preserved_files.items(): self.assertEqual((folder / name).read_bytes(), content, name)
             self.assertEqual((folder / 'secrets.json').read_bytes(), original_secrets)
             self.assertEqual((data / 'rooms.json').read_text(), '[{"name":"existing-room"}]')
-            with patch.object(m, 'load_images'), patch.object(m, 'remember_images'), patch.object(m, 'compose'), patch.object(m, 'complete'), patch.object(m, 'cleanup_installation'):
+            recovered['completed'] = True; recovered['databasePhase'] = 'seed'; m.write_private(folder / m.STATE, recovered)
+            with update_engine(m, recovered):
                 m.apply_update(folder, recovered, root, {**release(), 'commit': 'c' * 40}, 'en')
             self.assertEqual(recovered['roomCreationPasswordHash'], digest(password))
             self.assertIn('ROOM_CREATION_PASSWORD_SHA256=' + digest(password), (folder / 'web.env').read_text())
@@ -217,7 +219,8 @@ class LinuxRoomCreation(unittest.TestCase):
                 self.assertEqual(status, 0, output); self.assertEqual(len(calls), 1)
                 self.assertEqual(m.load_state(folder)['roomCreationPasswordHash'], 'b' * 64)
                 self.assertEqual(runtime.read_bytes() if override else None, before)
-                with patch.object(m, 'load_images'), patch.object(m, 'remember_images'), patch.object(m, 'compose'), patch.object(m, 'complete'), patch.object(m, 'cleanup_installation'):
+                state['completed'] = True; state['databasePhase'] = 'seed'; m.write_private(folder / m.STATE, state)
+                with update_engine(m, state):
                     m.apply_update(folder, state, root, {**release(), 'commit': 'c' * 40}, 'en')
                 self.assertEqual(runtime.read_bytes() if override else None, before)
 

@@ -48,6 +48,17 @@ try {
   try {
     await client.query("BEGIN");
 
+    const activity = await client.query("SELECT to_regclass('castlink_control.studio_activity') IS NOT NULL AS installed");
+    const cluster = process.env.CASTLINK_CLUSTER_ACTIVITY_ENFORCE === "1" || !!process.env.CASTLINK_NODE_SECRETS_JSON?.trim();
+    if (cluster && !activity.rows[0].installed) throw new Error("Apply the Cluster studio activity migration before seeding");
+    if (activity.rows[0].installed) {
+      // The standalone bootstrap can propose an initial route. An existing Cluster route is owned by placement and transfer.
+      await client.query("LOCK TABLE castlink_control.studios IN SHARE ROW EXCLUSIVE MODE");
+      const existing = await client.query("SELECT organization_id,assigned_node_id FROM castlink_control.studios WHERE studio_id=$1", [studioId]);
+      if (existing.rows.some(row => row.organization_id !== organizationId || row.assigned_node_id !== nodeId)) {
+        throw new Error("The existing Cluster assignment must be changed through the Control Plane");
+      }
+    }
     await seedDefaultTransaction(client,{organizationId,studioId,accountId,nodeId,nodeName,nodeType,nodeRegion},currentRooms);
 
     await client.query("COMMIT");

@@ -1,6 +1,7 @@
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
+import { storageBackend } from "./storage-backend.mjs";
 
 const root = path.resolve(process.argv[2] || "infrastructure/production");
 const webEnvPath = path.join(root, "web.env");
@@ -10,11 +11,13 @@ const composePath = path.join(root, "docker-compose.yml");
 function parseEnv(text) {
   const result = {};
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
+    const line = raw.trimStart();
     if (!line || line.startsWith("#")) continue;
     const index = line.indexOf("=");
     if (index < 1) continue;
-    result[line.slice(0, index).trim()] = line.slice(index + 1).trim();
+    const name = line.slice(0, index).trim();
+    const value = line.slice(index + 1);
+    result[name] = name === "CASTLINK_STORAGE_BACKEND" ? value : value.trim();
   }
   return result;
 }
@@ -58,8 +61,7 @@ if (!databaseUrl.includes(encodeURIComponent(postgresPassword)) && !databaseUrl.
   throw new Error("DATABASE_URL password does not match postgres.env");
 }
 
-const backend = (web.CASTLINK_STORAGE_BACKEND || "json").toLowerCase();
-if (!["json", "postgres"].includes(backend)) throw new Error("CASTLINK_STORAGE_BACKEND must be json or postgres");
+const backend = storageBackend(web.CASTLINK_STORAGE_BACKEND ?? "");
 
 const image = process.env.CASTLINK_WEB_IMAGE?.trim();
 if (!image) throw new Error("CASTLINK_WEB_IMAGE must be set to the release image");

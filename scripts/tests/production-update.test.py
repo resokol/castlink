@@ -41,7 +41,18 @@ case "$*" in
 esac
 exit 0
 '''
-            for name, content in {'docker': docker, 'node': '#!/bin/sh\nexit 0\n', 'curl': '#!/bin/sh\ntest "${FIXTURE_HTTP_FAIL:-0}" != 1\n', 'sleep': '#!/bin/sh\nexit 0\n', 'seq': '#!/bin/sh\necho 1\n'}.items():
+            node = '''#!/bin/sh
+case "$2" in
+  observe|begin|commit|allow-leaf|cleanup) printf 'retention %s\\n' "$2" >> "$FIXTURE_LOG";;
+esac
+case "$2" in
+  commit) test "${FIXTURE_COMMIT_FAIL:-0}" != 1;;
+  allow-leaf) test "${FIXTURE_ELIGIBLE:-0}" = 1;;
+  *) exit 0;;
+esac
+'''
+            curl = '#!/bin/sh\nprintf "http version\\n" >> "$FIXTURE_LOG"\ntest "${FIXTURE_HTTP_FAIL:-0}" != 1\n'
+            for name, content in {'docker': docker, 'node': node, 'curl': curl, 'sleep': '#!/bin/sh\nexit 0\n', 'seq': '#!/bin/sh\necho 1\n'}.items():
                 file = tools / name
                 file.write_text(content, encoding='utf-8', newline='\n')
                 file.chmod(0o700)
@@ -60,44 +71,62 @@ exit 0
         self.assertNotRegex(source, r'storage-backup|postgres-backup|BACKUP_ROOT|pre-update-')
         self.assertNotRegex(source, r'(image|system) prune|image rm --force')
 
-    def test_success_retires_previous_owned_unused_tag(self):
-        result, calls = self.run_update()
+    def test_only_retention_eligible_tags_are_removed_after_success(self):
+        result, calls = self.run_update(eligible=1)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls.count('image rm --no-prune studiolink_web:1.0.0-old'), 1)
+        self.assertLess(calls.index('retention begin'), calls.index('up -d postgres'))
+        self.assertLess(calls.index('http version'), calls.index('retention commit'))
+        self.assertLess(calls.index('retention commit'), calls.index('image rm --no-prune'))
+        self.assertNotIn('image rm ', self.run_update()[1])
 
     def test_old_tag_alias_of_current_image_is_retired(self):
-        result, calls = self.run_update(alias=1)
+        result, calls = self.run_update(alias=1, eligible=1)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('image rm --no-prune studiolink_web:1.0.0-old', calls)
 
     def test_stopped_image_cleanup_retried_after_later_success(self):
-        result, calls = self.run_update(sequence=[{'used': 1}, {'old': 'studiolink_web:1.0.0-new', 'new': 'studiolink_web:1.0.0-next'}])
+        result, calls = self.run_update(sequence=[{'used': 1, 'eligible': 1}, {'old': 'studiolink_web:1.0.0-new', 'new': 'studiolink_web:1.0.0-next', 'eligible': 1}])
         self.assertIn('image rm --no-prune studiolink_web:1.0.0-old', calls)
 
     def test_failed_image_removal_retried_after_later_success(self):
-        result, calls = self.run_update(sequence=[{'remove_fail': 1}, {'old': 'studiolink_web:1.0.0-new', 'new': 'studiolink_web:1.0.0-next'}])
+        result, calls = self.run_update(sequence=[{'remove_fail': 1, 'eligible': 1}, {'old': 'studiolink_web:1.0.0-new', 'new': 'studiolink_web:1.0.0-next', 'eligible': 1}])
         self.assertEqual(calls.count('image rm --no-prune studiolink_web:1.0.0-old'), 2)
 
     def test_failed_health_keeps_rollback_image(self):
-        result, calls = self.run_update(health='unhealthy')
+        result, calls = self.run_update(health='unhealthy', eligible=1)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('image rm ', calls)
         self.assertIn('up -d presentation-converter web', calls)
 
     def test_unready_service_keeps_previous_images(self):
-        result, calls = self.run_update(service_fail=1)
+        result, calls = self.run_update(service_fail=1, eligible=1)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('image rm ', calls)
 
     def test_failed_http_does_not_retire_images(self):
-        result, calls = self.run_update(http_fail=1)
+        result, calls = self.run_update(http_fail=1, eligible=1)
         self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('image rm ', calls)
+        self.assertNotIn('retention commit', calls)
+
+    def test_unverified_successful_runtime_identity_skips_all_cleanup(self):
+        result, calls = self.run_update(commit_fail=1, eligible=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('images preserved', result.stderr)
+        self.assertNotIn('retention allow-leaf', calls)
+        self.assertNotIn('retention cleanup', calls)
+        self.assertNotIn('image rm ', calls)
+
+    def test_operator_never_retires_shared_installer_tags(self):
+        result, calls = self.run_update(old='castlink-easy-web:' + 'a' * 40, eligible=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('image rm ', calls)
 
     def test_stopped_container_changed_tag_and_foreign_image_preserved(self):
         for settings in ({'used': 1}, {'changed': 1}, {'old': 'foreign/web:1.0.0-old'}):
             with self.subTest(settings=settings):
-                result, calls = self.run_update(**settings)
+                result, calls = self.run_update(eligible=1, **settings)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn('image rm ', calls)
 

@@ -48,6 +48,27 @@ let browser, server;
     await alpha('departed');
     await page.evaluate(() => window.outputQA.reconnect());
     await page.waitForFunction(() => document.querySelector('video')?.videoWidth === 640);
+    await page.evaluate(() => {
+      const original = document.querySelector('video');
+      window.outputQA.interrupt();
+      if (document.querySelector('video') !== original) throw Error('signal-only reconnect replaced the current video');
+    });
+    await page.waitForFunction(async () => {
+      const video = document.querySelector('video');
+      const start = video?.currentTime;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return Number.isFinite(start) && video?.isConnected && video.currentTime > start;
+    });
+    await page.evaluate(() => {
+      window.outputQA.interruptMedia();
+      if (document.querySelector('video')) throw Error('previous track remains after full transport interruption');
+    });
+    await alpha('reconnecting');
+    await page.evaluate(() => { window.outputQA.reconnect(); if (document.querySelector('video')) throw Error('previous snapshot restored before authorization'); });
+    await alpha('awaiting-verification');
+    await page.evaluate(() => window.outputQA.resumePolling());
+    await page.waitForFunction(() => document.querySelector('video')?.videoWidth === 640);
+    assert.equal(await page.locator('video').count(), 1, 'verified recovery reattaches one decoded video');
     await page.evaluate(() => window.outputQA.idle());
     await page.waitForFunction(() => !document.querySelector('video'));
     await alpha('released');
@@ -59,5 +80,5 @@ let browser, server;
     await page.close();
   }
   assert.deepEqual(errors, []); fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify(proof, null, 2));
-  console.log('PASS actual slot output: RGBA waiting/departed/released, immediate track cleanup, assigned media, reconnect, document cleanup; camera/screen, dark/light; proof ' + out);
+  console.log('PASS actual slot output: RGBA waiting/departed/reconnecting/awaiting-verification/released, immediate track cleanup, assigned and recovered media, document cleanup; camera/screen, dark/light; proof ' + out);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => { await browser?.close(); server?.close(); });

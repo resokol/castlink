@@ -37,8 +37,50 @@ const disarmedRefresh=await api.POST(request(A.STUDIOLINK_TRANSFER_ORIGIN,{actio
 // A signed planned return records a bounded installation checkpoint independent of expiring tickets.
 const returnControl=await control.readStudioState('mine');await control.releaseStudio('mine',returnControl.primaryClientId,returnControl.epoch);participants=[];
 await reserve.reserveTransaction(s=>{s.sources.mine=originalSource;});
+const originRoom=(await rooms.readRooms('studio-default')).find(room=>room.name==='mine');
+const {transferRoomId:priorRoomId,...nativeOriginRoom}=originRoom;
+const roomCore=require('../lib/transfer-room.ts');
+const changeOriginRoom=replacement=>rooms.updateRooms(list=>list.map(room=>room.name==='mine'?replacement:room),'studio-default');
+for(const collision of [
+ {...nativeOriginRoom,creatorAccessId:crypto.randomUUID()},
+ {...nativeOriginRoom,transferRoomId:crypto.randomUUID()},
+ {...nativeOriginRoom,studioPasswordHash:access.hashPassword('different fixture creator password')},
+ {name:nativeOriginRoom.name}
+]){
+ await changeOriginRoom(collision);
+ await assert.rejects(()=>roomCore.transferredRoomStageReady('studio-default',target),/другая комната/);
+ await assert.rejects(()=>roomCore.installTransferredRoom('studio-default',target,crypto.randomUUID()),/другая комната/);
+ assert.equal((await control.readStudioState('mine')).primaryClientId,null,'collision does not reserve the target');
+}
+await changeOriginRoom(nativeOriginRoom);
+const {verifyPeerBridge}=require('../lib/transfer-peer.ts');
+const peerBinding={peerId:pairId,sourceOrigin:B.STUDIOLINK_TRANSFER_ORIGIN,sourceInstallationId:B.STUDIOLINK_INSTALLATION_ID};
+const sameLineage={roomRecord:target,authorization:humans[0].authorization};
+async function verifyRoomBinding(data){
+ const raw=JSON.stringify({...peerBinding,...data}),stamp=String(Date.now()),nonce=crypto.randomUUID().replaceAll('-','');
+ const signature=require('../lib/server-transfer.ts').signBridge(stamp,nonce,raw,secret);
+ return verifyPeerBridge(JSON.parse(raw),raw,new Headers({'x-studiolink-transfer-time':stamp,'x-studiolink-transfer-nonce':nonce,'x-studiolink-transfer-signature':signature}));
+}
+for(const fields of [
+ {...sameLineage,roomId:crypto.randomUUID()},
+ {...sameLineage,roomId:id,roomRecord:{...target,transferRoomId:crypto.randomUUID()}},
+ {...sameLineage,roomId:id,authorization:{...sameLineage.authorization,roomId:crypto.randomUUID()}},
+ {...sameLineage,roomId:id,roomRecord:{...target,creatorAccessId:crypto.randomUUID()}},
+ {...sameLineage,roomId:id,authorization:{...sameLineage.authorization,creatorAccessId:crypto.randomUUID()}},
+ {...sameLineage,roomId:null}
+]) assert.ok(!await verifyRoomBinding(fields),'room-scoped bridge denies disagreement before transfer state is touched');
+assert.ok(await verifyRoomBinding(sameLineage),'legacy absent envelope ID uses the agreed nested room scope');
+assert.ok(await verifyRoomBinding({...sameLineage,roomId:id}),'explicit agreeing room IDs remain supported');
+assert.ok(await verifyRoomBinding({roomId:id}),'existing health and receipt envelope-only room IDs remain supported');
+assert.equal(nativeOriginRoom.creatorAccessId,target.transferRoomId,'native source identity matches the transferred lineage');
+assert.equal((await rooms.readRooms('studio-default')).find(room=>room.name==='mine').transferRoomId,undefined);
+await roomCore.transferredRoomStageReady('studio-default',target);
 const plannedId=crypto.randomUUID().replaceAll('-',''),plannedBody=JSON.stringify({action:'prepare',peerId:pairId,sourceOrigin:B.STUDIOLINK_TRANSFER_ORIGIN,sourceInstallationId:B.STUDIOLINK_INSTALLATION_ID,roomId:id,studioId:'studio-default',transferId:plannedId,roomRecord:target,authorization:humans[0].authorization,guestPassword:'guest'}),plannedStamp=String(Date.now()),plannedNonce=crypto.randomUUID().replaceAll('-','');
 const planned=await transferApi.POST(new NextRequest(A.STUDIOLINK_TRANSFER_ORIGIN+'/api/server-transfer?action=bridge',{method:'POST',headers:{'content-type':'application/json','x-studiolink-transfer-time':plannedStamp,'x-studiolink-transfer-nonce':plannedNonce,'x-studiolink-transfer-signature':require('../lib/server-transfer.ts').signBridge(plannedStamp,plannedNonce,plannedBody,secret)},body:plannedBody}));assert.equal(planned.status,200,JSON.stringify(await planned.clone().json()));
+const returnedRoom=(await rooms.readRooms('studio-default')).find(room=>room.name==='mine');
+assert.equal(returnedRoom.transferRoomId,priorRoomId);
+assert.equal(returnedRoom.creatorAccessId,originRoom.creatorAccessId);
+assert.notEqual(returnedRoom.viewerAccessVersion,originRoom.viewerAccessVersion,'normal install rotates viewer permission version');
 const checkpoint=(await reserve.readReserveStateSnapshot()).installations.mine;assert.equal(checkpoint.id,plannedId);assert.equal((await reserve.readReserveStateSnapshot()).sources.mine.status,'disarmed');
 await require('../lib/server-transfer.ts').updateTransferState(s=>{s.transfers[plannedId].exp=Date.now()-1;});
 await reserve.reserveTransaction(s=>{s.sources.mine=originalSource;});await require('../lib/reserve-source.ts').disarmSourceReserve('studio-default','mine');assert.equal((await reserve.readReserveStateSnapshot()).sources.mine.status,'disarmed','planned generation proof survives expired transfer-state ticket record');

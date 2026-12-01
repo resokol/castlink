@@ -73,15 +73,25 @@ async function validateOptionalJson(pathname: string, legacyAllowed: (value: unk
 
 type InstallationIdentity = { schemaVersion: 1; installationId: string; createdAt: string };
 
+export async function readInstallationIdentity(root: string): Promise<InstallationIdentity> {
+  const pathname = path.join(root, "installation.json");
+  const value = await readJson(pathname) as Partial<InstallationIdentity> | null;
+  if (value?.schemaVersion !== 1 || typeof value.installationId !== "string" ||
+      !/^[0-9a-f-]{36}$/i.test(value.installationId) || typeof value.createdAt !== "string") {
+    throw new PersistentDataError("Invalid installation identity", pathname);
+  }
+  const expected = process.env.STUDIOLINK_INSTALLATION_ID?.trim();
+  if (expected && expected !== value.installationId) {
+    throw new PersistentDataError("Installation identity does not match STUDIOLINK_INSTALLATION_ID", pathname);
+  }
+  return value as InstallationIdentity;
+}
+
 export async function ensureInstallationIdentity(root: string): Promise<InstallationIdentity> {
   const pathname = path.join(root, "installation.json");
   let identity: InstallationIdentity;
   try {
-    const value = await readJson(pathname) as Partial<InstallationIdentity>;
-    if (value.schemaVersion !== 1 || typeof value.installationId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.installationId) || typeof value.createdAt !== "string") {
-      throw new PersistentDataError("Invalid installation identity", pathname);
-    }
-    identity = value as InstallationIdentity;
+    identity = await readInstallationIdentity(root);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     const configured = process.env.STUDIOLINK_INSTALLATION_ID?.trim();
@@ -89,8 +99,6 @@ export async function ensureInstallationIdentity(root: string): Promise<Installa
     identity = { schemaVersion: 1, installationId: configured || randomUUID(), createdAt: new Date().toISOString() };
     await atomicWriteJson(pathname, identity);
   }
-  const expected = process.env.STUDIOLINK_INSTALLATION_ID?.trim();
-  if (expected && expected !== identity.installationId) throw new PersistentDataError("Installation identity does not match STUDIOLINK_INSTALLATION_ID", pathname);
   return identity;
 }
 

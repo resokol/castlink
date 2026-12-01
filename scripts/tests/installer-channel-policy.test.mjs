@@ -9,7 +9,7 @@ const read = relativePath => readFileSync(path.join(root, relativePath), 'utf8')
 const stableLinux = 'linux-v1.0.11-508042e07f6d';
 const windowsWsl = 'server-wsl-v1.0.12-af092db44bcd';
 const previousWsl = 'server-wsl-v1.0.11-508042e07f6d';
-const stableClient = 'client-v1.0.3-35dbb73b5925';
+const stableClient = 'client-v1.0.4-197b164e702e';
 const legacyDocker = 'server-setup-v1.0.4-079fd0f9d4b1';
 
 test('product catalogs give primary WSL2, Linux and Client channels before Docker Legacy', () => {

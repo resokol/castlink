@@ -4,6 +4,7 @@ import { transferStudioAssignment } from "../../../../lib/control-plane-store";
 import { heartbeatSecretForNode } from "../../../../lib/node-heartbeat-auth";
 import { verifyNodeControlRequest } from "../../../../lib/node-control-auth";
 import { validateStudioId } from "../../../../lib/studio-scope";
+import { activityRevision } from "../../../../lib/studio-activity-protocol";
 import { requestHeaders, requestId, serverLog } from "../../../../lib/server-log";
 
 export const runtime = "nodejs";
@@ -39,14 +40,18 @@ export async function POST(request: NextRequest) {
   catch { return NextResponse.json({ error: "Invalid studioId" }, { status: 400, headers }); }
   const targetNodeId = typeof data?.targetNodeId === "string" && /^[A-Za-z0-9._:-]{8,128}$/.test(data.targetNodeId) ? data.targetNodeId : "";
   if (!targetNodeId) return NextResponse.json({ error: "Invalid targetNodeId" }, { status: 400, headers });
+  const revision = data?.expectedAssignmentRevision;
+  if (revision !== undefined && !activityRevision(revision)) {
+    return NextResponse.json({ error: "Invalid assignment revision" }, { status: 400, headers });
+  }
 
   try {
-    const result = await transferStudioAssignment(studioId, nodeId, targetNodeId);
+    const result = await transferStudioAssignment(studioId, nodeId, targetNodeId, undefined, revision);
     serverLog("info", "control.studio_transfer.committed", { requestId: reqId, studioId, sourceNodeId: nodeId, targetNodeId, status: 200, durationMs: Date.now() - started });
     return NextResponse.json(result, { headers });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Studio transfer rejected";
-    const status = /not assigned|not found|unavailable|must differ/i.test(message) ? 409 : 503;
+    const status = /not assigned|not found|unavailable|must differ|assignment revision/i.test(message) ? 409 : 503;
     serverLog(status === 503 ? "error" : "warn", "control.studio_transfer.rejected", { requestId: reqId, studioId, sourceNodeId: nodeId, targetNodeId, status, reason: message, durationMs: Date.now() - started });
     return NextResponse.json({ error: message }, { status, headers });
   }

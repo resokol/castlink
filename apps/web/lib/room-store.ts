@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { atomicWriteJson, readJson, runtimeFile, storageSchemaVersion } from "./persistent-storage";
 import { createPostgresPool, PostgresRoomStoreBackend } from "./postgres-room-store";
 import { defaultStudioId, validateStudioId } from "./studio-scope";
+import { storageBackend } from "../../../scripts/storage-backend.mjs";
 
 export type RoomRecord = {
   name: string;
@@ -74,10 +75,9 @@ export class JsonRoomStoreBackend implements RoomStoreBackend {
 }
 
 function createBackend(): RoomStoreBackend {
-  const selected = (process.env.CASTLINK_STORAGE_BACKEND || "json").trim().toLowerCase();
-  if (selected === "json") return new JsonRoomStoreBackend();
-  if (selected === "postgres") return new PostgresRoomStoreBackend(createPostgresPool());
-  throw new Error(`Unsupported CASTLINK_STORAGE_BACKEND: ${selected}`);
+  return storageBackend() === "json"
+    ? new JsonRoomStoreBackend()
+    : new PostgresRoomStoreBackend(createPostgresPool());
 }
 
 const backend: RoomStoreBackend = createBackend();

@@ -69,7 +69,7 @@ function StudiosPanel() {
         const reason = data.reason === "no_capacity"
           ? "На доступных CastLink nodes сейчас нет свободной мощности."
           : data.reason === "active_broadcast_locked"
-            ? "Нельзя менять сервер во время активного эфира."
+            ? "Назначение защищено. Для смены сервера используйте ручной перенос."
             : data.reason === "pinned_node_unavailable"
               ? "Выбранный сервер сейчас недоступен или заполнен."
               : data.error || "Операция не выполнена";
@@ -171,7 +171,7 @@ function StudiosPanel() {
         <div className={`${styles.stack} ops-stack`}>
           <p className={`${styles.kicker} ops-kicker`}>{t("MULTI-STUDIO CLOUD")}</p>
           <h1>{t("Студии и серверы")}</h1>
-          <p className={`${styles.muted} ops-muted`}>{t("Одна физическая node может обслуживать несколько изолированных студий. Auto выбирает node по текущей мощности.")}</p>
+          <p className={`${styles.muted} ops-muted`}>{t("Auto выбирает сервер при первом назначении. Студия сохраняет назначенный сервер между эфирами.")}</p>
 
           <form className={`${styles.roomActions} ops-actions`} onSubmit={create}>
             <input className={`${styles.field} ops-field`} value={name} onChange={event => setName(event.target.value)} maxLength={120} placeholder={t("Новая студия")} />

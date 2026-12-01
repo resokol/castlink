@@ -1,10 +1,10 @@
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),vm=require("node:vm"),ts=require("typescript");
 const {NextRequest}=require("next/server");
 const sdk=require("livekit-server-sdk");
-function load(file,mocks) {
+function load(file,mocks,env={}) {
  const module={exports:{}};
  const js=ts.transpileModule(fs.readFileSync(path.resolve(__dirname,file),"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
- vm.runInNewContext(js,{module,exports:module.exports,require:name=>{if(name in mocks)return mocks[name];throw Error("Unexpected import: "+name);},process:{env:{LIVEKIT_API_KEY:"qa-key",LIVEKIT_API_SECRET:"qa-secret-with-more-than-32-characters",CASTLINK_NODE_ID:"node-qa-ops"}},Buffer,URL,URLSearchParams,Date,console,AbortSignal});
+ vm.runInNewContext(js,{module,exports:module.exports,require:name=>{if(name in mocks)return mocks[name];throw Error("Unexpected import: "+name);},process:{env:{LIVEKIT_API_KEY:"qa-key",LIVEKIT_API_SECRET:"qa-secret-with-more-than-32-characters",CASTLINK_NODE_ID:"node-qa-ops",...env}},Buffer,URL,URLSearchParams,Date,console,AbortSignal});
  return module.exports;
 }
 let state="active",revision=1,configured=true,rooms=new Map(),acks=[],blocked=[],removed=[],renames=[];
@@ -39,7 +39,16 @@ const ops=load("../lib/node-operations.ts",{"livekit-server-sdk":{RoomServiceCli
  const req=new NextRequest("https://qa.test"+uri,{method:"POST",headers:{"x-castlink-node-id":"node-qa-ops","x-castlink-node-time":at,"x-castlink-node-signature":signature}});
  assert.equal(proof.verifiedNodeRequest(req,body),"node-qa-ops");assert.equal(proof.verifiedNodeRequest(req,body+" "),null,"body tampering is denied");
  let allowed=true,fail=false;
- const gate=load("../app/api/media-admission/route.ts",{"next/server":require("next/server"),"livekit-server-sdk":sdk,"../../../lib/node-admission":{admissionConfigured:()=>true,localNodeAdmission:async(room,id)=>{assert.equal(room,"qa-room");assert.equal(id,"guest-a");if(fail)throw Error("database_down");return {allowed};}}});
+ class StudioActivityError extends Error { constructor(status) { super("activity unavailable"); this.status=status; } }
+ const observed=[];
+ const mocks={"next/server":require("next/server"),"livekit-server-sdk":sdk,
+  "../../../lib/node-admission":{admissionConfigured:()=>true,localNodeAdmission:async(room,id)=>{assert.equal(room,"qa-room");assert.ok(["guest-a","private-guest-a","output-a"].includes(id));if(fail)throw Error("database_down");return {allowed};}},
+  "../../../lib/studio-activity-client":{StudioActivityError,verifyLocalStudioGrant:async(studio,revision)=>{
+   observed.push({studio,revision});
+   if(revision!=="2") throw new StudioActivityError(403);
+  }},
+ };
+ const gate=load("../app/api/media-admission/route.ts",mocks);
  const jwt=new sdk.AccessToken("qa-key","qa-secret-with-more-than-32-characters",{identity:"guest-a",ttl:"5m"});jwt.addGrant({room:"qa-room",roomJoin:true});const token=await jwt.toJwt();
  const handshake=()=>new NextRequest("http://localhost/api/media-admission",{headers:{"x-forwarded-uri":"/rtc","authorization":"Bearer "+token}});
  assert.equal((await gate.GET(handshake())).status,204);
@@ -48,5 +57,21 @@ const ops=load("../lib/node-operations.ts",{"livekit-server-sdk":{RoomServiceCli
  allowed=false;assert.equal((await gate.GET(handshake())).status,403,"same previously issued token rejected after node disable/kick");
  allowed=true;fail=true;assert.equal((await gate.GET(handshake())).status,503,"admission fails closed without changing existing RTP sessions");
  assert.equal((await gate.GET(new NextRequest("http://localhost/api/media-admission"))).status,401,"a platform cookie is not a media grant");
+ fail=false;
+ const clusterGate=load("../app/api/media-admission/route.ts",mocks,{CASTLINK_CONTROL_PLANE_URL:"https://central.invalid"});
+ for(const [identity,canPublish,revision,status] of [
+  ["guest-a",true,"2",204],["guest-a",true,"1",403],
+  ["guest-a",false,"2",204],["guest-a",false,"1",403],
+  ["private-guest-a",false,"2",204],["private-guest-a",false,"1",403],
+  ["private-guest-a",false,undefined,403],["output-a",false,undefined,204],
+ ]){
+  const jwt=new sdk.AccessToken("qa-key","qa-secret-with-more-than-32-characters",{identity,ttl:"5m",
+   metadata:JSON.stringify({studioId:"studio-qa",studioAssignmentRevision:revision})});
+  jwt.addGrant({room:"qa-room",roomJoin:true,canPublish});
+  const request=new NextRequest("https://node.invalid/api/media-admission",{headers:{"x-forwarded-uri":"/rtc",authorization:"Bearer "+await jwt.toJwt()}});
+  assert.equal((await clusterGate.GET(request)).status,status);
+ }
+ assert.deepEqual(observed,["2","1","2","1","2","1",undefined].map(revision=>({studio:"studio-qa",revision})),
+  "guest identities pass the revision check even for receive-only JWTs, while output identities remain independent");
  console.log("PASS: node lifecycle/acknowledgement, session-bound mutation, block-before-kick, body HMAC and same-token admission denial");
 })().catch(error=>{console.error(error);process.exitCode=1;});

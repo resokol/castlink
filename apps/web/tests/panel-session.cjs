@@ -20,6 +20,7 @@ const { GET } = load('../app/api/token/route.ts', {
   '../../../lib/talkback-session': { privateTalkbackForGuest: () => undefined, loadPrivateTalkbackSessions: async () => {} },
   '../../../lib/guest-entry-settings': load('../lib/guest-entry-settings.ts'),
   '../../../lib/connection-route-config': load('../lib/connection-route-config.ts'),
+  '../../../lib/studio-activity-client': require('./load-typescript.cjs').load('../lib/studio-activity-client.ts'),
   '../../../lib/reserve-source':{sourceSessionMoved:async()=>false},
   '../../../lib/remote-pc-source-server':{remotePcSources:async scope=>{assert.deepEqual(JSON.parse(JSON.stringify(scope)),{studioId:'studio-default',room:'qa'});return []; }},
   '../../../lib/transfer-authority': { verifiedTransferAuthority: async (_request,_record,_studioId,kind) => ({kind,roomId:'room-test-id',expiresAt:Date.now()+60_000}) },
