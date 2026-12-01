@@ -82,7 +82,7 @@ function InstalledSourceFixture([string]$Profile,[bool]$Incomplete){
   function Get-CimInstance {param($ClassName,$Filter);return @()}
   function Invoke-CLMWsl($State,$Arguments,$InputFile,$OutputFile,$Limit,$Timeout){if($Arguments -contains 'inspect'){return '{"initialized":true,"complete":true,"postgresMajor":16,"dataBytes":128,"stopped":true}'};if($Arguments -contains 'status'){if($script:world.statusFailures -gt 0){$script:world.statusFailures--;throw 'Injected readiness after keeper persist'};return '{"ready":true,"buildId":"1.0.6-cccccccccccc","origin":"https://fixture.invalid"}'};return ''}
   function Invoke-CLMProcess($Exe,$Arguments,$InputFile,$OutputFile,$Limit,$Timeout){if($Arguments -contains '--list'){if($script:world.registered){return $script:world.state.distroName};return ''};if($Arguments -contains '--unregister'){$script:world.registered=$false};if($Arguments -contains '--import'){$script:world.registered=$true};if($Arguments -contains '--export'){[IO.File]::WriteAllBytes($Arguments[-1],[byte[]]@(0,255,128,13,10))};return ''}
-  function Import-CLMInstaller($Path){$script:world.imports++;if($script:world.keeperModule){return $script:world.keeperModule};New-Module -ArgumentList $Path -ScriptBlock {param($p);. $p;$script:WslExe=Join-Path $env:WINDIR 'System32/wsl.exe';function Start-CastlinkKeepalive($Root,$State){};function Stop-CastlinkKeepalive($Root,$State){};function Register-CastlinkRetention($Root,$State,$Directory,$PreviousRoot,$PreviousPin){$script:world.retentionRegistered=$Root};function Unregister-CastlinkRetention($Root,$State){$script:world.retentionUnregistered=$Root};function Build-CastlinkNativePanelHost($Directory,$Output){[IO.File]::WriteAllText($Output,'synthetic compiled host, never executed')};Export-ModuleMember -Function *}}
+  function Import-CLMInstaller($Path){$script:world.imports++;if($script:world.keeperModule){return $script:world.keeperModule};New-Module -ArgumentList $Path,$script:world -ScriptBlock {param($p,$fixtureWorld);. $p;$script:world=$fixtureWorld;$script:WslExe=Join-Path $env:WINDIR 'System32/wsl.exe';function Start-CastlinkKeepalive($Root,$State){};function Stop-CastlinkKeepalive($Root,$State){};function Register-CastlinkRetention($Root,$State,$Directory,$PreviousRoot,$PreviousPin){$script:world.retentionRegistered=$Root};function Unregister-CastlinkRetention($Root,$State){$script:world.retentionUnregistered=$Root};function Build-CastlinkNativePanelHost($Directory,$Output){[IO.File]::WriteAllText($Output,'synthetic compiled host, never executed')};Export-ModuleMember -Function *}}
   Export-ModuleMember -Function *
  }
  return @{root=$root;public=$public;target=$target;targetPin=(Get-CLMHash (Join-Path $target 'manifest.json'));state=$s;world=$world;module=$module}
@@ -495,16 +495,27 @@ public static class CLMArgvEchoFixture {
  Test 'restore bindings retry reconciles persisted keeper before readiness replay' {
   $savedLocal=$env:LOCALAPPDATA;$env:LOCALAPPDATA=Join-Path $testRoot ('keeper-restore-'+[guid]::NewGuid().ToString('N'));$keeper=New-KeeperReplayFixture
   try{
-   $f=InstalledSourceFixture $env:LOCALAPPDATA $false;$f.world.keeperModule=$keeper.module;$f.world.statusFailures=1; & $keeper.module {param($pin);$script:PackagedManifestSha256=$pin} $f.world.pin
+   $f=InstalledSourceFixture $env:LOCALAPPDATA $false;$f.world.keeperModule=$keeper.module;$f.world.statusFailures=1
+   & $keeper.module {
+    param($pin)
+    $script:PackagedManifestSha256=$pin
+    $script:restoreRetentionRoot=$null
+    function script:Register-CastlinkRetention($Root,$State,$Directory,$PreviousRoot,$PreviousPin){
+     if($Root -cne $State.rootPath -or $Directory -cne (Join-Path $Root 'release') -or $PreviousRoot -or $PreviousPin){throw 'Restore retention binding mismatch'}
+     $script:restoreRetentionRoot=$Root
+    }
+   } $f.world.pin
    $cache=Join-Path $f.root 'release';foreach($file in Get-ChildItem $f.public -File){$dest=Join-Path $cache $file.Name;if(-not (Test-Path $dest)){[IO.File]::Copy($file.FullName,$dest,$false)}}
    $before=Copy-CLMObject $f.state;$before.desiredRunning=$true;Write-CLMJson (Join-Path $f.root 'installation.json') $before
-   $ctx=@{source=(Copy-CLMObject $before);originalSource=(Copy-CLMObject $before);sourceRoot=$f.root;task=[pscustomobject]@{exists=$false};directory=$testRoot}
+   $restored=Copy-CLMObject $before
+   $ctx=@{kind='restore';source=$restored;originalSource=(Copy-CLMObject $before);sourceRoot=$f.root;candidate=$restored;candidateRoot=$f.root;task=[pscustomobject]@{exists=$false};directory=$testRoot}
    $lease=[IO.File]::Open((Join-Path $f.root 'operation.lock'),'OpenOrCreate','ReadWrite','None')
    try{
     Throws {& $f.module {param($ctx);Invoke-CLMDefaultAdapter RestoreBindings $ctx $null} $ctx} 'readiness after keeper persist';$first=Read-CLMReceipt $f.root;Assert-SoleKeeper $keeper $first
     $ctx.source=Copy-CLMObject $before # replay the journal saved before the keeper receipt
     & $f.module {param($ctx);Invoke-CLMDefaultAdapter RestoreBindings $ctx $null} $ctx
     $current=Read-CLMReceipt $f.root;Assert ($current.keepalive.processId -eq $first.keepalive.processId) 'restore replay replaced persisted keeper';Assert-SoleKeeper $keeper $current
+    Assert ((& $keeper.module {$script:restoreRetentionRoot}) -ceq $f.root) 'restore replay did not publish its retention binding'
     Invoke-CLMInstaller $keeper.module {param($d);Stop-CastlinkKeepalive $d.root $d.s} @{root=$f.root;s=$current}
     Assert (@(CimCmdlets\Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -ieq $keeper.exe}).Count -eq 0) 'Stop left restored keeper'
    }finally{$lease.Dispose()}
