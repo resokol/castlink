@@ -16,6 +16,16 @@ async function sharing(f){const started=await f.store.begin(scope,owner);await a
  await assert.rejects(s.native({action:'native-lease',requestId:lease.requestId,requestSeq:1}),'replayed renew cannot extend input');
  f.advance(751);assert.equal((await f.store.browser(scope,controller,{action:'controller',sessionId:session.id,generation:session.generation})).controller,undefined,'API outage withholds expired controller material');
  const renewed=await s.native({action:'native-lease',requestId:'10000000-0000-4000-8000-000000000002',requestSeq:2});assert.equal(renewed.grant.grantId,lease.grant.grantId,'same current grant rearmed only by fresh server proof');assert.ok(renewed.leaseSerial>lease.leaseSerial);assert.ok((await f.store.browser(scope,controller,{action:'controller',sessionId:session.id,generation:session.generation})).controller);
+ // Hand the same live share to the other caster in a trio.
+ const replacement={identity:'guest-next',sid:'SID-next',association:owner.association};
+ f.people.set(replacement.identity,replacement);
+ const handed=(await f.store.browser(scope,owner,{action:'delegate',sessionId:session.id,generation:session.generation,revision:session.revision,controllerIdentity:replacement.identity,controllerSid:replacement.sid})).session;
+ assert.deepEqual(handed.source,session.source);
+ const nextLease=await s.native({action:'native-lease',requestId:'10000000-0000-4000-8000-000000000003',requestSeq:3});
+ await s.native({action:'native-activated',grantId:handed.grant.id,revision:handed.revision,activationNonce:nextLease.grant.activationNonce,leaseSerial:nextLease.leaseSerial});
+ const credentials={action:'controller',sessionId:session.id,generation:session.generation};
+ await assert.rejects(f.store.browser(scope,controller,credentials),{code:'REMOTE_PC_CONTROLLER_REQUIRED'});
+ assert.equal((await f.store.browser(scope,replacement,credentials)).controller.grantId,handed.grant.id);
  f=fixture();s=await sharing(f);session=s.session;session=(await f.store.browser(scope,owner,{action:'delegate',sessionId:session.id,generation:session.generation,revision:session.revision,controllerIdentity:controller.identity,controllerSid:controller.sid})).session;
  lease=await s.native({action:'native-lease',requestId:'10000000-0000-4000-8000-000000000001',requestSeq:1});
  const revoking=await f.store.browser(scope,owner,{action:'revoke',sessionId:session.id,generation:session.generation,revision:session.revision});assert.equal(revoking.session.pending.action,'revoke');assert.equal(revoking.session.grant.phase,'revoking');assert.equal(revoking.session.completedAt,undefined,'no optimistic revoke completion');
@@ -48,30 +58,23 @@ async function sharing(f){const started=await f.store.begin(scope,owner);await a
  await assert.rejects(ownedNative({action:'native-published',captureId:'owned-cap',helperSid:'OTHER',videoTrackSid:'OWN-VIDEO'}));
  let ownedSession=(await ownedNative({action:'native-published',captureId:'owned-cap',helperSid:owner.sid,videoTrackSid:'OWN-VIDEO',audioTrackSid:'OWN-AUDIO'})).session;
  assert.equal(ownedSession.source.helper.identity,owner.identity);assert.equal(ownedSession.source.helper.sid,owner.sid);assert.equal(ownedSession.mode,'client-owned');
- const ownedScope={sessionId:ownedSession.id,generation:ownedSession.generation},request=()=>f.store.browser(scope,controller,{action:'request-control',...ownedScope,revision:ownedSession.revision});
- let requested=await request();assert.equal(requested.controller,undefined);assert.equal(requested.session.grant,undefined);assert.equal(requested.requests.length,1);const requestId=requested.requests[0].id;
- assert.equal((await request()).requests[0].id,requestId,'duplicate request stays bounded');
+ const ownedScope={sessionId:ownedSession.id,generation:ownedSession.generation};
+ const command={...ownedScope,revision:ownedSession.revision};
+ const delegate={action:'delegate',...command,controllerIdentity:controller.identity,controllerSid:controller.sid};
  const outsider={identity:'guest-outsider',sid:'SID-outsider',association:owner.association};f.people.set(outsider.identity,outsider);
- assert.equal((await f.store.read(scope,outsider)).requests.length,0,'pending consent private to owner and exact requester');assert.equal((await f.store.read(scope,owner)).requests.length,1);
- await assert.rejects(f.store.browser(scope,controller,{action:'decide-request',...ownedScope,revision:ownedSession.revision,requestId,decision:'approve'}));
- await assert.rejects(f.store.browser(scope,owner,{action:'decide-request',...ownedScope,revision:ownedSession.revision-1,requestId,decision:'approve'}));
- ownedSession=(await f.store.browser(scope,owner,{action:'decide-request',...ownedScope,revision:ownedSession.revision,requestId,decision:'approve'})).session;
+ await assert.rejects(f.store.browser(scope,controller,{action:'request-control',...command}));
+ await assert.rejects(f.store.browser(scope,owner,{action:'decide-request',...command,requestId:'old',decision:'approve'}));
+ await assert.rejects(f.store.browser(scope,controller,delegate),{code:'REMOTE_PC_OWNER_REQUIRED'});
+ assert.equal((await f.store.read(scope,owner)).sessions[0].grant,undefined);
+ ownedSession=(await f.store.browser(scope,owner,delegate)).session;
  const ownedLease=await ownedNative({action:'native-lease',requestId:'20000000-0000-4000-8000-000000000001',requestSeq:1});
  await ownedNative({action:'native-activated',grantId:ownedLease.grant.grantId,revision:ownedLease.grant.revision,activationNonce:ownedLease.grant.activationNonce,leaseSerial:ownedLease.leaseSerial});
  await assert.rejects(f.store.browser(scope,outsider,{action:'finish-control',...ownedScope,revision:ownedSession.revision,grantId:ownedSession.grant.id}));
  await assert.rejects(f.store.browser(scope,{...controller,sid:'stale'},{action:'finish-control',...ownedScope,revision:ownedSession.revision,grantId:ownedSession.grant.id}));
  const finished=await f.store.browser(scope,controller,{action:'finish-control',...ownedScope,revision:ownedSession.revision,grantId:ownedSession.grant.id});assert.equal(finished.session.phase,'sharing');assert.equal(finished.session.source.audioTrackSid,'OWN-AUDIO');assert.equal(finished.session.pending.action,'revoke');assert.equal(f.removed.length,0);
- f.advance(751);ownedSession=(await f.store.read(scope,owner)).sessions[0];requested=await request();f.advance(30001);
- await assert.rejects(f.store.browser(scope,owner,{action:'decide-request',...ownedScope,revision:ownedSession.revision,requestId:requested.requests[0].id,decision:'approve'}),'expired requests cannot grant');
- requested=await request();f.people.get(controller.identity).sid='replaced-controller';await assert.rejects(f.store.browser(scope,owner,{action:'decide-request',...ownedScope,revision:ownedSession.revision,requestId:requested.requests[0].id,decision:'approve'}),'request exact SID revalidated');
+ f.advance(751);ownedSession=(await f.store.read(scope,owner)).sessions[0];
+ f.people.get(controller.identity).sid='replaced-controller';
+ await assert.rejects(f.store.browser(scope,owner,{...delegate,revision:ownedSession.revision}),'replaced SID cannot receive control');
  f.people.get(owner.identity).sid='replaced-owner';await assert.rejects(ownedNative({action:'native-lease',requestId:'20000000-0000-4000-8000-000000000002',requestSeq:2}));assert.equal(f.removed.length,0,'owner never removed on authority loss');
- for(const invalidation of ['expiry','deny']){
-  let blockDecision=false,enteredDecision,releaseDecision;const decisionEntered=new Promise(resolve=>enteredDecision=resolve),decisionGate=new Promise(resolve=>releaseDecision=resolve);
-  f=fixture({liveController:async(_scope,id)=>{if(blockDecision){blockDecision=false;enteredDecision();await decisionGate;}return f.people.get(id)||null;}});s=await sharing(f);const consentScope={sessionId:s.session.id,generation:s.session.generation,revision:s.session.revision};
-  const pendingRequest=await f.store.browser(scope,controller,{action:'request-control',...consentScope});blockDecision=true;
-  const decision=f.store.browser(scope,owner,{action:'decide-request',...consentScope,requestId:pendingRequest.requests[0].id,decision:'approve'});await decisionEntered;
-  if(invalidation==='expiry')f.advance(30001);else await f.store.browser(scope,owner,{action:'decide-request',...consentScope,requestId:pendingRequest.requests[0].id,decision:'deny'});
-  releaseDecision();await assert.rejects(decision,'in-flight approval cannot outlive '+invalidation);assert.equal((await f.store.read(scope,owner)).sessions[0].grant,undefined);
- }
  console.log('PASS remote-PC actual source SID, separate purpose, native ACK, private controller keys, bounded/replayed lease and revoke/SID cascade');
 })().catch(error=>{console.error(error);process.exitCode=1});

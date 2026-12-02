@@ -1,5 +1,5 @@
 import { RoomEvent, Track, type Room } from 'livekit-client';
-import { REMOTE_PC_MOVE_TOPIC, REMOTE_PC_RELIABLE_TOPIC, type RemotePcBeginResponse, type RemotePcControlRequest, type RemotePcResponse, type RemotePcSession } from './remote-pc-protocol';
+import { REMOTE_PC_MOVE_TOPIC, REMOTE_PC_RELIABLE_TOPIC, type RemotePcBeginResponse, type RemotePcResponse, type RemotePcSession } from './remote-pc-protocol';
 type Scope = {
     captureId: string;
     sessionId: string;
@@ -18,11 +18,8 @@ type Toolbar = Scope & {
     status: 'ready' | 'paused';
     busy: boolean;
     participants: Person[];
-    requests: {
-        id: string;
-        requester: Person;
-        expiresAt: number;
-    }[];
+    // The version 1 Windows toolbar requires this field.
+    requests: [];
     controller?: Person;
     error?: string;
 };
@@ -35,10 +32,6 @@ type Intent = Scope & {
         identity: string;
         sid: string;
     };
-} | {
-    action: 'decide-request';
-    requestId: string;
-    decision: 'approve' | 'deny';
 } | {
     action: 'revoke';
 });
@@ -117,15 +110,13 @@ function setStatus(room: Room, next: DesktopStatus) { const s = statusStore(room
 const clean = (value: string, max: number) => value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max);
 export const remotePcDesktopUnavailable = 'Restart screen sharing to restore PC control.';
 /** Uses the already published, preload-tagged SDK capture. Never creates tracks or a Room. */
-export function createRemotePcDesktopOwner({ room, host, read, request, serverTime = Date.now }: {
+export function createRemotePcDesktopOwner({ room, host, read, request }: {
     room: Room;
-    serverTime?: () => number;
     host: unknown;
     read: () => {
         ready: boolean;
         updatedAt?: number;
         sessions: readonly RemotePcSession[];
-        requests: readonly RemotePcControlRequest[];
     };
     request: (body: Record<string, unknown>) => Promise<RemotePcResponse>;
 }) {
@@ -166,7 +157,7 @@ export function createRemotePcDesktopOwner({ room, host, read, request, serverTi
     } }).filter(p => !/^(remote-pc-|output|monitor|watch|talkback-|stream-viewer-)/.test(p.identity) && [p.identity, p.sid].every(id => typeof id === 'string' && id.length > 0 && id.length <= 256 && !/[\u0000-\u001f\u007f]/.test(id))).slice(0, 250).map(p => ({ identity: clean(p.identity, 256), sid: clean(p.sid, 256), name: clean(p.name || p.identity, 180) }));
     const session = () => { const v = read(); return v.ready && (v.updatedAt === undefined || Date.now() - v.updatedAt <= 1100) && binding && same(capture, current()) ? v.sessions.find(s => s.id === binding!.sessionId && s.generation === binding!.generation && s.owner.identity === room.localParticipant.identity && s.owner.sid === room.localParticipant.sid && s.mode === 'client-owned' && s.phase === 'sharing') : undefined; };
     function toolbar() { const s = session(); if (!bridge || !binding || !s)
-        return; const now = Date.now(), serverNow = serverTime(), participants = eligible(), v = read(), lookup = (identity: string, sid: string) => participants.find(p => p.identity === identity && p.sid === sid); const snapshot: Toolbar = { ...binding, revision: s.revision, sequence: ++sequence, expiresAt: now + 1500, locale: typeof document !== 'undefined' && ['en', 'zh-CN'].includes(document.documentElement.lang) ? document.documentElement.lang as 'en' | 'zh-CN' : 'ru', status: s.source?.inputStatus?.state === 'ready' && s.source.inputStatus.pointerReady === true ? 'ready' : 'paused', busy, participants, requests: v.requests.filter(r => r.sessionId === s.id && r.generation === s.generation && r.expiresAt > serverNow && lookup(r.requester.identity, r.requester.sid)).slice(0, 16).map(r => ({ id: r.id, requester: lookup(r.requester.identity, r.requester.sid)!, expiresAt: now + Math.min(r.expiresAt - serverNow, 30000) })), controller: s.grant ? lookup(s.grant.controller.identity, s.grant.controller.sid) : undefined, error }; lastToolbar = snapshot; void bridge.updateToolbar(snapshot).catch(() => { }); }
+        return; const now = Date.now(), participants = eligible(), lookup = (identity: string, sid: string) => participants.find(p => p.identity === identity && p.sid === sid); const snapshot: Toolbar = { ...binding, revision: s.revision, sequence: ++sequence, expiresAt: now + 1500, locale: typeof document !== 'undefined' && ['en', 'zh-CN'].includes(document.documentElement.lang) ? document.documentElement.lang as 'en' | 'zh-CN' : 'ru', status: s.source?.inputStatus?.state === 'ready' && s.source.inputStatus.pointerReady === true ? 'ready' : 'paused', busy, participants, requests: [], controller: s.grant ? lookup(s.grant.controller.identity, s.grant.controller.sid) : undefined, error }; lastToolbar = snapshot; void bridge.updateToolbar(snapshot).catch(() => { }); }
     async function attach(c: Capture) { inFlight = true; attempt = c; const version = ++serial; let begun: RemotePcBeginResponse | undefined; try {
         begun = await request({ action: 'begin', mode: 'client-owned' }) as RemotePcBeginResponse;
         if (disposed || version !== serial || !same(c, current())) {
@@ -257,12 +248,6 @@ export function createRemotePcDesktopOwner({ room, host, read, request, serverTi
         if (!eligible().some(p => p.identity === intent.participant.identity && p.sid === intent.participant.sid))
             return;
         body = { ...scope, action: 'delegate', controllerIdentity: intent.participant.identity, controllerSid: intent.participant.sid };
-    }
-    else if (intent.action === 'decide-request') {
-        const r = read().requests.find(r => r.id === intent.requestId && r.sessionId === s.id && r.generation === s.generation && r.expiresAt > serverTime());
-        if (!r || !eligible().some(p => p.identity === r.requester.identity && p.sid === r.requester.sid))
-            return;
-        body = { ...scope, action: 'decide-request', requestId: r.id, decision: intent.decision };
     }
     else if (intent.action === 'revoke')
         body = { ...scope, action: 'revoke' };

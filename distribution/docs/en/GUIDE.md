@@ -24,11 +24,11 @@ Choose Screen sharing, select a screen, window, or tab offered by the browser, a
 
 ### Sharing from the Windows client
 
-Select the source and audio in the updated client. A compact native panel shows the source name, status, request menu, and a separate Stop button. Its base size is 400×120; the menu expands when you open it. Drag its heading to move it. A large red window is not a required step in the current flow.
+Select the source and audio in the updated client. A compact native panel shows the source name, status, control menu, and a separate Stop button. Its base size is 400×120; the menu expands when you open it. Drag its heading to move it. A large red window is not a required step in the current flow.
 
-### Requesting, granting, and ending control
+### Giving and ending control
 
-The controlled PC must share through the current Windows client. The controller can use a browser or client: open PC control → Request PC control on the relevant video. The owner approves the request in the sharing panel; input is unavailable before consent. The owner can also grant control to a specific participant.
+The owner shares from the Windows client, opens Control and selects a participant under Give control. The recipient can use a browser or the client.
 
 After approval, click the video image to enable input. Permission covers the full PC mouse and keyboard, even when only one window is shared. The owner's local input remains available. Typing into chat and forms does not forward those keys to the remote PC. Use the committed-text field to send completed text; test actual system IME behavior separately.
 
@@ -38,7 +38,7 @@ Reclaim PC control on the owner's side or Finish controlling on the controller's
 
 A controller name and an existing grant do not mean input is currently active. Lost focus, a hidden tab, lost connectivity, changed or unavailable video geometry, or a minimized or unavailable source can stop input and release held keys/buttons. The video share may continue.
 
-Restore a visible source, wait for video and connectivity to recover, release held keys, and click the video again. Do not rely on automatic resumption after a network failure. A revoked or finished grant needs a new request and consent. If input stays paused, check the source on the owner's PC and explicitly restart sharing if needed. In the current build, merely hovering video margins or normally renewing the same grant should not itself pause input.
+Restore a visible source, wait for video and connectivity to recover, release held keys, and click the video again. Do not rely on automatic resumption after a network failure. After control ends, the owner can select the participant again. If input stays paused, check the source on the owner's PC and explicitly restart sharing if needed. In the current build, merely hovering video margins or normally renewing the same grant should not itself pause input.
 
 PDF/PPTX and slide navigation are documented [separately](PRESENTATIONS.md): they have a different scope from full mouse and keyboard access.
 

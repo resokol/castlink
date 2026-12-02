@@ -1049,6 +1049,7 @@ body:has(.room-leave-button) { padding-bottom: 76px; }
 .screen-share-component-setup a { display:flex; align-items:center; min-height:44px; padding:10px 12px; border-radius:8px; text-decoration:none; font-weight:650; }
 .screen-share-component-setup p { margin:0; color:var(--muted); }
 .screen-share-control .screen-share-component-setup :is(button,a) { width:100%; box-sizing:border-box; white-space:normal; text-align:center; justify-content:center; }
+.remote-pc-caster-list { display:grid; gap:4px; margin-block:12px; overflow-wrap:anywhere; }
 .screen-share-controls-popover header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
 .screen-share-controls-popover h2 { margin:0; font-size:15px; }
 .screen-share-controls-popover header p { margin:4px 0 0; font-size:12px; color:var(--muted); }

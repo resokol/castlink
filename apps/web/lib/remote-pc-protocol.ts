@@ -5,7 +5,6 @@ export const REMOTE_PC_RELIABLE_TOPIC = 'castlink.remote-pc.input.v1';
 export const REMOTE_PC_MOVE_TOPIC = 'castlink.remote-pc.move.v1';
 export const REMOTE_PC_LEASE_MS = 750;
 export type RemotePcMode = 'helper' | 'client-owned';
-export type RemotePcControlRequest = {id: string; sessionId: string; generation: string; revision: number; requester: RemotePcParticipant; expiresAt: number};
 export type RemotePcParticipant = {identity: string; sid: string};
 export type RemotePcGeometry = {width: number; height: number; revision: number};
 export type RemotePcInputStatus = {state: 'ready' | 'paused'; pointerReady?: boolean; reason?: 'SOURCE_UNAVAILABLE' | 'SOURCE_OCCLUDED' | 'SOURCE_MINIMIZED' | 'INPUT_DESKTOP_UNAVAILABLE' | 'GEOMETRY_CHANGED' | 'NATIVE_UNAVAILABLE'};
@@ -39,7 +38,6 @@ export type RemotePcLease = {
 export type RemotePcResponse = {
   serverTime: number; session?: RemotePcSession; sessions?: RemotePcSession[];
   sources?: RemotePcSource[]; controller?: RemotePcController;
-  requests?: RemotePcControlRequest[];
   publisher?: {identity: string; token: string; url: string};
 };
 export type RemotePcBeginResponse = RemotePcResponse & {session: RemotePcSession; ticket: string; ticketExpiresAt: number};
@@ -55,8 +53,6 @@ export type RemotePcBrowserRequest = {
   {action: 'read'} |
   {action: 'controller'; sessionId: string; generation: string} |
   {action: 'delegate'; sessionId: string; generation: string; revision: number; controllerIdentity: string; controllerSid: string} |
-  {action: 'request-control'; sessionId: string; generation: string; revision: number} |
-  {action: 'decide-request'; sessionId: string; generation: string; revision: number; requestId: string; decision: 'approve' | 'deny'} |
   {action: 'finish-control'; sessionId: string; generation: string; revision: number; grantId: string} |
   {action: 'revoke' | 'stop'; sessionId: string; generation: string; revision: number}
 );

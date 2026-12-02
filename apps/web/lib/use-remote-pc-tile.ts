@@ -11,7 +11,7 @@ export function useRemotePcTile(room: Room, ref: RefObject<HTMLElement | null>, 
     publication?: TrackPublication;
     source: Track.Source;
 }, readOnly = false) {
-    const view = useRemotePc(room), [focused, setFocused] = useState(false), [paused, setPaused] = useState(false), [userPaused, setUserPaused] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState(false), [requestEnded, setRequestEnded] = useState(false);
+    const view = useRemotePc(room), [focused, setFocused] = useState(false), [paused, setPaused] = useState(false), [userPaused, setUserPaused] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState(false);
     const actions = useRef<{
         release(): void;
         text(value: string): Promise<void>;
@@ -19,7 +19,6 @@ export function useRemotePcTile(room: Room, ref: RefObject<HTMLElement | null>, 
     } | undefined>(undefined), finished = useRef('');
     const sourceSession = track.source === Track.Source.ScreenShare ? view.sessions.find(s => s.phase === 'sharing' && s.source?.helper.identity === track.participant.identity && s.source.helper.sid === track.participant.sid && s.source.videoTrackSid === track.publication?.trackSid) : undefined;
     const session = sourceSession?.grant?.controller.identity === room.localParticipant.identity && sourceSession.grant.controller.sid === room.localParticipant.sid && sourceSession.grant.phase === 'active' ? sourceSession : undefined;
-    const own = sourceSession?.owner.identity === room.localParticipant.identity && sourceSession.owner.sid === room.localParticipant.sid;
     let human = false;
     try {
         const metadata = JSON.parse(room.localParticipant.metadata || '{}');
@@ -27,25 +26,6 @@ export function useRemotePcTile(room: Room, ref: RefObject<HTMLElement | null>, 
     }
     catch { }
     const interactive = !readOnly && human && !/^(output|monitor|watch|remote-pc-|talkback-|stream-viewer-)/.test(room.localParticipant.identity);
-    const requestable = interactive && !own && track.source === Track.Source.ScreenShare && !!track.publication?.track && !track.participant.isLocal;
-    const pending = !!sourceSession && view.requests?.some(r => r.sessionId === sourceSession.id && r.generation === sourceSession.generation && r.requester.identity === room.localParticipant.identity && r.requester.sid === room.localParticipant.sid && r.expiresAt > remotePcServerTime(room));
-    const wasPending = useRef('');
-    useEffect(() => { const key = sourceSession ? sourceSession.id + '/' + sourceSession.generation : ''; if (pending) {
-        wasPending.current = key;
-        setRequestEnded(false);
-    }
-    else if (session) {
-        wasPending.current = '';
-        setRequestEnded(false);
-    }
-    else if (key && wasPending.current === key) {
-        wasPending.current = '';
-        setRequestEnded(true);
-    }
-    else if (wasPending.current && wasPending.current !== key) {
-        wasPending.current = '';
-        setRequestEnded(false);
-    } }, [pending, sourceSession?.id, sourceSession?.generation, session?.grant?.id]);
     const held = useRef({ grant: '', keys: new Set<string>(), buttons: new Set<0 | 1 | 2>() });
     if (session?.grant?.id && held.current.grant !== session.grant.id)
         held.current = { grant: session.grant.id, keys: new Set(), buttons: new Set() };
@@ -267,19 +247,6 @@ export function useRemotePcTile(room: Room, ref: RefObject<HTMLElement | null>, 
         return () => { accepting = false; actions.current = undefined; release(); if (surfaces.get(room) === release)
             surfaces.delete(room); void sender.flush().finally(() => { disposed = true; sender.dispose(); }); window.clearInterval(heartbeat); shell.removeEventListener('pointerdown', pointer); shell.removeEventListener('pointerup', pointer); shell.removeEventListener('pointermove', pointer); shell.removeEventListener('pointercancel', release); shell.removeEventListener('lostpointercapture', captureLost); shell.removeEventListener('keydown', keyEvent); shell.removeEventListener('keyup', keyEvent); shell.removeEventListener('blur', blur); shell.removeEventListener('focusout', blur); shell.removeEventListener('wheel', wheel); shell.removeEventListener('contextmenu', context); window.removeEventListener('blur', release); document.removeEventListener('visibilitychange', hidden); };
     }, [room, ref, session?.id, session?.generation, session?.grant?.id, session?.grant?.revision, session?.source?.geometry.revision, session?.source?.inputStatus?.pointerReady, active, track.publication, track.publication?.track, track.participant.sid]);
-    const request = async () => { if (busy || pending || !requestable)
-        return; setError(false); setRequestEnded(false); if (!sourceSession) {
-        setError(true);
-        return;
-    } setBusy(true); try {
-        await remotePcRequest(room, { action: 'request-control', sessionId: sourceSession.id, generation: sourceSession.generation, revision: sourceSession.revision });
-    }
-    catch {
-        setError(true);
-    }
-    finally {
-        setBusy(false);
-    } };
     const stop = async () => { if (!interactive || !session?.grant)
         return; finished.current = session.grant.id; actions.current?.release(); setUserPaused(true); setBusy(true); setError(false); try {
         await remotePcRequest(room, { action: 'finish-control', sessionId: session.id, generation: session.generation, revision: session.revision, grantId: session.grant.id });
@@ -290,5 +257,5 @@ export function useRemotePcTile(room: Room, ref: RefObject<HTMLElement | null>, 
     finally {
         setBusy(false);
     } };
-    return { available: interactive && !!session, requestable, sourceAvailable: !!sourceSession, pending, requestEnded, busy, error, controllerName: sourceSession?.grant ? (room.remoteParticipants.get(sourceSession.grant.controller.identity)?.name || sourceSession.grant.controller.identity) : undefined, active, focused, paused, userPaused, request, stop, text: (value: string) => actions.current?.text(value) ?? Promise.reject(new Error('Click video to focus')), chord: (codes: string[]) => actions.current?.chord(codes) ?? Promise.reject(new Error('Click video to focus')) };
+    return { sourceAvailable: !!sourceSession, available: interactive && !!session, busy, error, controllerName: interactive && sourceSession?.grant?.phase === 'active' ? (room.remoteParticipants.get(sourceSession.grant.controller.identity)?.name || sourceSession.grant.controller.identity) : undefined, active, focused, paused, userPaused, stop, text: (value: string) => actions.current?.text(value) ?? Promise.reject(new Error('Click video to focus')), chord: (codes: string[]) => actions.current?.chord(codes) ?? Promise.reject(new Error('Click video to focus')) };
 }

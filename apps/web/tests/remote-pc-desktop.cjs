@@ -22,7 +22,7 @@ const settle=async()=>{for(let i=0;i<8;i++)await new Promise(setImmediate)};
  // The native result must match the exact one-use begin generation.
  view.sessions=[{id:'s',generation:'g1',mode:'client-owned',revision:3,phase:'sharing',owner:{identity:'guest-owner',sid:'PA_owner'},source:{inputStatus:{state:'ready',pointerReady:true}}}];
  view.requests=[{id:'request',sessionId:'s',generation:'g1',revision:3,requester:{identity:caster.identity,sid:caster.sid},expiresAt:Date.now()+15000}];live.sync();
- let toolbar=calls.filter(c=>c[0]==='toolbar').at(-1)[1];assert.equal(toolbar.requests[0].id,'request');assert.equal(JSON.stringify(toolbar).includes('rp1_'),false);assert.equal('inputKey' in toolbar,false);assert.equal(toolbar.participants[0].sid,'PA_caster');
+ let toolbar=calls.filter(c=>c[0]==='toolbar').at(-1)[1];assert.deepEqual(toolbar.requests,[],'legacy requests never reach the Windows toolbar');assert.equal(JSON.stringify(toolbar).includes('rp1_'),false);assert.equal('inputKey' in toolbar,false);assert.equal(toolbar.participants[0].sid,'PA_caster');
  const intent={captureId:toolbar.captureId,sessionId:toolbar.sessionId,generation:toolbar.generation,revision:toolbar.revision,sequence:toolbar.sequence,action:'delegate',participant:{identity:caster.identity,sid:caster.sid}};
  intentListener({...intent,revision:2});await settle();assert.equal(requests.filter(b=>b.action==='delegate').length,0);
  intentListener(intent);await settle();assert.equal(requests.filter(b=>b.action==='delegate').length,1);assert.equal(requests.at(-1).controllerSid,'PA_caster');

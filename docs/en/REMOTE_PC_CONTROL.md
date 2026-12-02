@@ -8,13 +8,11 @@ Press the screen-sharing button, choose a display or window and an available aud
 
 Audio options depend on the browser, OS and client. The Windows client supports selected PowerPoint application audio; system audio and arbitrary window audio are unavailable in this mode. Giving control preserves the selected video and audio without another source picker.
 
-## Give or request control
+## Give control
 
 1. On the controlled PC, open the room in the Windows client and start sharing normally.
 2. Open **Control** in the compact floating toolbar and select a participant under **Give control**. The participant needs the appropriate room permissions. The menu opens when you choose it; the toolbar shows the selected source name and a separate stop-sharing button.
 3. The recipient clicks the video itself to enable input. One participant controls at a time; choosing another disables the previous access.
-
-A recipient can open **PC control** beside the video and press **Request PC control**. The owner chooses **Allow** or **Deny**. A request alone grants no access. After approval, the recipient clicks the video.
 
 This grants mouse and keyboard access to the **full PC**. Window sharing limits the picture, not authorization to that application. Share the display when using multiple applications. The owner's local mouse and keyboard remain usable; the pointer is shared.
 

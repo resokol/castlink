@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),ts=require('typescript'),{load}=require('./load-typescript.cjs');
-let active,locale='ru',model,requests=0,finishes=0,texts=[];const hookCalls=[];
+let active,locale='ru',model,finishes=0,texts=[];const hookCalls=[];
 const jsx=(type,props)=>({type,props}),react={useRef(value){const s=active,i=s.cursor++;return s.hooks[i]??={current:value};},useState(value){const s=active,i=s.cursor++;if(!(i in s.hooks))s.hooks[i]=value;return[s.hooks[i],next=>s.hooks[i]=typeof next==='function'?next(s.hooks[i]):next];},useEffect(){}};
 const i18n={useI18n:()=>({locale,t:x=>x})},useRemotePcTile=(...args)=>(hookCalls.push(args),model),mocks={react,'react/jsx-runtime':{jsx,jsxs:jsx},'./I18nProvider':i18n,'@/components/I18nProvider':i18n,'@/lib/use-remote-pc-tile':{useRemotePcTile},'./RemotePcOwnerStatus':{RemotePcOwnerStatus(){}}};
 const {RemotePcTileControls}=load('../components/RemotePcTileControls.tsx',mocks),{RemotePcSourcePreview}=load('../components/RemotePcSourcePreview.tsx',mocks);
@@ -11,16 +11,17 @@ const walk=n=>!n||typeof n!=='object'?[]:Array.isArray(n)?n.flatMap(walk):[n,...
 const settle=()=>new Promise(setImmediate);
 (async()=>{
  for(const surface of ['guest','staff']){
-  model={available:false,requestable:true,sourceAvailable:true,request:async()=>requests++,stop:async()=>finishes++,text:async value=>texts.push(value),chord:async()=>{},active:false,focused:false};
+  model={available:false,stop:async()=>finishes++,text:async value=>texts.push(value),chord:async()=>{},active:false,focused:false};
   const result=surface==='guest'?render(component,{trackRef:track}):render(RemotePcSourcePreview,{room,resolved:{participant,publication},track:publication.track,enabled:true,title:'Screen'});
   assert.equal(hookCalls.at(-1)[2].publication,publication,'actual screen surface preserves exact SDK publication');
   const child=walk(result.tree).find(n=>n.type===RemotePcTileControls||n.type?.name==='RemotePcTileControls');assert.ok(child,`${surface} actual screen surface has controls`);
   let ui=render(RemotePcTileControls,child.props),nodes=walk(ui.tree),button=label=>nodes.find(n=>n.type==='button'&&n.props.children===label);
-  await button('Запросить управление ПК').props.onClick();assert.equal(requests,surface==='guest'?1:2);
-  model.pending=true;nodes=walk(render(RemotePcTileControls,child.props,ui.scope).tree);assert.equal(button('Запрос отправлен — ждём владельца').props.disabled,true);
-  Object.assign(model,{available:true,active:true,focused:true,pending:false});nodes=walk(render(RemotePcTileControls,child.props,ui.scope).tree);await button('Завершить управление').props.onClick();assert.equal(finishes,surface==='guest'?1:2);
+  assert.equal(ui.tree,null,'spectator has no control actions');
+  model.controllerName='Caster B';nodes=walk(render(RemotePcTileControls,child.props,ui.scope).tree);
+  assert.ok(nodes.some(n=>n.props?.children?.includes('Caster B')));assert.ok(!nodes.some(n=>n.type==='button'));
+  Object.assign(model,{available:true,active:true,focused:true});nodes=walk(render(RemotePcTileControls,child.props,ui.scope).tree);await button('Завершить управление').props.onClick();assert.equal(finishes,surface==='guest'?1:2);
   let editor=nodes.find(n=>n.type==='textarea');editor.props.onChange({target:{value:'Привет 中文 👋 é'}});nodes=walk(render(RemotePcTileControls,child.props,ui.scope).tree);editor=nodes.find(n=>n.type==='textarea');editor.props.onCompositionStart();const form=nodes.find(n=>n.type==='form');form.props.onSubmit({preventDefault(){}});await settle();assert.equal(texts.length,surface==='guest'?0:1,'composing draft is never sent');editor.props.onCompositionEnd();form.props.onSubmit({preventDefault(){}});form.props.onSubmit({preventDefault(){}});await settle();assert.equal(texts.at(-1),'Привет 中文 👋 é');assert.equal(texts.length,surface==='guest'?1:2,'explicit commit is sent exactly once');
   for(const language of ['en','zh-CN']){locale=language;nodes=walk(render(RemotePcTileControls,child.props,ui.scope).tree);assert.ok(nodes.some(n=>n.type==='textarea'));assert.ok(button(language==='en'?'Finish controlling':'结束控制'));}locale='ru';
  }
- console.log('PASS actual guest and staff screen surfaces: exact publication, Request/Pending/Finish clicks, deliberate Unicode/IME commit once, RU/EN/zh-CN');
+ console.log('PASS actual guest and staff screen surfaces: exact publication, owner-selected controller and Finish, deliberate Unicode/IME commit once, RU/EN/zh-CN');
 })().catch(e=>{console.error(e);process.exitCode=1});
