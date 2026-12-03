@@ -125,20 +125,27 @@ try {
     if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         Set-Item Function:Get-CastlinkMonitorSession $sessionImplementation
         $script:fixtureMints = 0; $script:fixtureAccepts = 0
+        $script:fixtureInviteOrigin = $binding.origin
         $script:fixtureRuntimeBuild = $binding.expectedBuildId
-        $script:fixtureHttpsBuild = $binding.expectedBuildId
-        $script:fixtureStatusOrigin = $binding.origin
-        $script:fixtureReady = $true
+        $script:fixtureHttpsBuild = '1.0.4-rc.2-bbbbbbbbbbbb'
+        $script:fixtureReachable = $true
         $older = Join-Path $root ('owner-access-'+('b'*32)+'.txt')
         [IO.File]::WriteAllText($older, 'PRIVATE_OLDER_INVITATION')
         function Invoke-CastlinkMonitorInstaller($Binding, [string]$Action) {
-            if ($Action -eq 'Status') { return (@{origin=$script:fixtureStatusOrigin;buildId=$script:fixtureRuntimeBuild;ready=$script:fixtureReady} | ConvertTo-Json) }
+            if ($Action -eq 'Status') { return (@{origin=$Binding.origin;buildId=$script:fixtureRuntimeBuild;ready=$false} | ConvertTo-Json) }
+            Assert ($Action -ceq 'OwnerAccess') 'Unexpected installer action'
             $script:fixtureMints++
-            [IO.File]::WriteAllText((Join-Path $Binding.installRoot ('owner-access-'+('c'*32)+'.txt')), ($Binding.origin+'/super-admin#access=csa2.'+('x'*43)))
+            [IO.File]::WriteAllText((Join-Path $Binding.installRoot ('owner-access-'+('c'*32)+'.txt')), ($script:fixtureInviteOrigin+'/super-admin#access=csa2.'+('x'*43)))
         }
         function Invoke-CastlinkMonitorRequest($Binding, $Cookies, [string]$Path, [string]$Body = '') {
             if ($Path -eq '/api/version') { return [pscustomobject]@{buildId=$script:fixtureHttpsBuild} }
+            if ($Path -ceq '/api/super-admin/metrics?range=24h') {
+                Assert ($Cookies.GetCookies([Uri]$Binding.origin).Count -eq 1) 'Metrics require an owner session'
+                return $script:fixtureSnapshot
+            }
             Assert ($Path -ceq '/api/super-admin-access') 'Unexpected auth endpoint'
+            if (-not $script:fixtureReachable) { throw (New-CastlinkMonitorError 'Unavailable' 503) }
+            if (-not $Body) { return [pscustomobject]@{allowed=$false} }
             $data = $Body | ConvertFrom-Json
             Assert ($data.action -ceq 'accept' -and $data.invite -ceq ('csa2.'+('x'*43))) 'Existing invitation accept contract changed'
             $script:fixtureAccepts++
@@ -156,36 +163,20 @@ try {
         Assert ($script:fixtureMints -eq 1 -and $cookies.GetCookies([Uri]$binding.origin).Count -eq 1) 'DPAPI cookie was not reused by the current user'
         Remove-Item -LiteralPath $cache -Force
 
-        # A supported web-only update changes the runtime build, not the pinned installer identity.
-        $script:fixtureRuntimeBuild = '1.0.4-rc.2-bbbbbbbbbbbb'
-        $script:fixtureHttpsBuild = $script:fixtureRuntimeBuild
-        $cookies = Get-CastlinkMonitorSession $binding
-        Assert ($script:fixtureMints -eq 2 -and $script:fixtureAccepts -eq 2) 'Owned updated runtime could not authorize the monitor'
-        $cookies = Get-CastlinkMonitorSession $binding
-        Assert ($script:fixtureMints -eq 2 -and $cookies.GetCookies([Uri]$binding.origin).Count -eq 1) 'Updated runtime session cache was not reused'
-        $validated = Read-CastlinkNativeMonitorBinding $bindingFile
-        Assert ($validated.expectedBuildId -ceq $binding.expectedBuildId) 'Runtime update changed the original release binding'
+        $snapshot = Get-CastlinkNativeMonitorSnapshot -BindingFile $bindingFile
+        Assert ($script:fixtureRuntimeBuild -cne $script:fixtureHttpsBuild -and $snapshot.latest.at -eq $script:fixtureNow) 'Fresh login failed to read metrics across different builds with readiness false'
+        $snapshot = Get-CastlinkNativeMonitorSnapshot -BindingFile $bindingFile
+        Assert ($script:fixtureMints -eq 2 -and $script:fixtureAccepts -eq 2) 'Cached snapshot unexpectedly required a new invitation'
         Remove-Item -LiteralPath $cache -Force
 
-        $script:fixtureHttpsBuild = '1.0.4-rc.2-cccccccccccc'
-        Assert-Throws { Get-CastlinkMonitorSession $binding } 'HTTPS server build'
-        Assert ($script:fixtureMints -eq 2) 'Foreign HTTPS runtime reached owner invitation minting'
-        $script:fixtureHttpsBuild = $script:fixtureRuntimeBuild
-        foreach ($invalidBuild in @('', 'https://foreign.invalid', ('x'*129))) {
-            $script:fixtureRuntimeBuild = $invalidBuild
-            $script:fixtureHttpsBuild = $invalidBuild
-            Assert-Throws { Get-CastlinkMonitorSession $binding } 'origin or build'
-        }
-        Assert ($script:fixtureMints -eq 2) 'Invalid runtime status reached owner invitation minting'
-        $script:fixtureRuntimeBuild = '1.0.4-rc.2-bbbbbbbbbbbb'
-        $script:fixtureHttpsBuild = $script:fixtureRuntimeBuild
-        $script:fixtureReady = $false
-        Assert-Throws { Get-CastlinkMonitorSession $binding } 'origin or build'
-        Assert ($script:fixtureMints -eq 2) 'Stopped runtime reached owner invitation minting'
-        $script:fixtureReady = $true
-        $script:fixtureStatusOrigin = 'https://foreign.invalid'
-        Assert-Throws { Get-CastlinkMonitorSession $binding } 'origin or build'
-        Assert ($script:fixtureMints -eq 2) 'Foreign origin reached owner invitation minting'
+        $script:fixtureReachable = $false
+        Assert-Throws { Get-CastlinkNativeMonitorSnapshot -BindingFile $bindingFile } 'Unavailable' 503
+        Assert ($script:fixtureMints -eq 2) 'Unavailable server caused another invitation to be minted'
+        $script:fixtureReachable = $true
+        $script:fixtureInviteOrigin = 'https://foreign.invalid'
+        Assert-Throws { Get-CastlinkNativeMonitorSnapshot -BindingFile $bindingFile } 'invitation origin'
+        Assert ($script:fixtureAccepts -eq 2) 'Foreign invitation was sent'
+        Assert (-not (Test-Path -LiteralPath (Join-Path $root ('owner-access-'+('c'*32)+'.txt')))) 'Rejected monitor invitation was retained'
     } else { Write-Host 'SKIP: actual Windows current-user ACL and DPAPI session cache' }
     Write-Host 'PASS: native monitor binding, denied authorization, snapshot shape, bounded pagination, redacted CSV/JSONL ZIP and protected owner session fixtures'
 } finally {

@@ -52,7 +52,7 @@ function Read-CastlinkNativeMonitorBinding {
     return $binding
 }
 
-function Invoke-CastlinkMonitorInstaller($Binding, [ValidateSet('Status','OwnerAccess')][string]$Action) {
+function Invoke-CastlinkMonitorInstaller($Binding, [ValidateSet('OwnerAccess')][string]$Action) {
     $quotedScript = ([string]$Binding.sourceScriptPath).Replace("'", "''")
     $quotedRoot = ([string]$Binding.installRoot).Replace("'", "''")
     $command = "`$ErrorActionPreference='Stop'; try { & '$quotedScript' -Action $Action -InstallRoot '$quotedRoot'; if (`$LASTEXITCODE) { exit 1 } } catch { exit 1 }"
@@ -73,7 +73,7 @@ function Invoke-CastlinkMonitorInstaller($Binding, [ValidateSet('Status','OwnerA
 }
 
 function Invoke-CastlinkMonitorRequest($Binding, [Net.CookieContainer]$Cookies, [string]$Path, [string]$Body = '') {
-    if ($Path -notmatch '^/api/(version|super-admin-access|super-admin/metrics\?range=24h|super-admin/events\?level=all(?:&cursor=[1-9][0-9]{0,15})?)$') { throw (New-CastlinkMonitorError 'Unsupported native monitor request.') }
+    if ($Path -notmatch '^/api/(super-admin-access|super-admin/metrics\?range=24h|super-admin/events\?level=all(?:&cursor=[1-9][0-9]{0,15})?)$') { throw (New-CastlinkMonitorError 'Unsupported native monitor request.') }
     $response = $null; $stream = $null; $memory = New-Object IO.MemoryStream
     try {
         # HttpWebRequest uses Windows system roots and normal hostname validation.
@@ -129,24 +129,21 @@ function Get-CastlinkMonitorSession($Binding) {
         } catch { } # Expired or unreadable current-user cache never grants access.
         Remove-Item -LiteralPath $cache -Force -ErrorAction Stop
     }
-    $version = Invoke-CastlinkMonitorRequest $Binding $cookies '/api/version'
-    try { $status = (Invoke-CastlinkMonitorInstaller $Binding 'Status') | ConvertFrom-Json -ErrorAction Stop }
-    catch { throw (New-CastlinkMonitorError 'Owned server status is unavailable.') }
-    # The release binding pins the installer/rootfs identity; supported web updates change the live build.
-    # Compare HTTPS against the current runtime reported by that same checksum-verified owned installer.
-    if ($status.origin -cne $Binding.origin -or $status.buildId -isnot [string] -or $status.buildId -notmatch '^[A-Za-z0-9.+-]{1,128}$' -or $status.ready -ne $true) { throw (New-CastlinkMonitorError 'Owned server origin or build does not match; server may be stopped.') }
-    if ($version.buildId -cne $status.buildId) { throw (New-CastlinkMonitorError 'The HTTPS server build does not match the owned installation.') }
+    # Confirm the authorization endpoint is reachable before issuing a local invitation.
+    # Overall service readiness and the web build number are independent of monitoring.
+    $null = Invoke-CastlinkMonitorRequest $Binding $cookies '/api/super-admin-access'
     $before = @(Get-ChildItem -LiteralPath $Binding.installRoot -Filter 'owner-access-*.txt' -File | ForEach-Object { $_.FullName })
     $null = Invoke-CastlinkMonitorInstaller $Binding 'OwnerAccess'
     $created = @(Get-ChildItem -LiteralPath $Binding.installRoot -Filter 'owner-access-*.txt' -File | Where-Object { $before -notcontains $_.FullName })
     if ($created.Count -ne 1 -or $created[0].Name -notmatch '^owner-access-[a-f0-9]{32}\.txt$' -or $created[0].Length -gt 8192) { throw (New-CastlinkMonitorError 'Owned installer did not create one private owner invitation.') }
     $inviteFile = $created[0].FullName
     Assert-CastlinkMonitorPlainPath $inviteFile
-    $uri = $null
-    if (-not [Uri]::TryCreate([IO.File]::ReadAllText($inviteFile).Trim(), [UriKind]::Absolute, [ref]$uri) -or $uri.GetLeftPart([UriPartial]::Authority) -cne $Binding.origin -or $uri.AbsolutePath -cne '/super-admin' -or $uri.Query -or $uri.UserInfo -or $uri.Fragment -notmatch '^#access=(csa2\.[A-Za-z0-9_-]{43})$') { throw (New-CastlinkMonitorError 'Owned invitation origin or format does not match.') }
-    $accepted = Invoke-CastlinkMonitorRequest $Binding $cookies '/api/super-admin-access' (@{action='accept';invite=$Matches[1]} | ConvertTo-Json -Compress)
-    if ($accepted.allowed -ne $true) { throw (New-CastlinkMonitorError 'Owner access was not accepted.' 403) }
-    Remove-Item -LiteralPath $inviteFile -Force -ErrorAction Stop
+    try {
+        $uri = $null
+        if (-not [Uri]::TryCreate([IO.File]::ReadAllText($inviteFile).Trim(), [UriKind]::Absolute, [ref]$uri) -or $uri.GetLeftPart([UriPartial]::Authority) -cne $Binding.origin -or $uri.AbsolutePath -cne '/super-admin' -or $uri.Query -or $uri.UserInfo -or $uri.Fragment -notmatch '^#access=(csa2\.[A-Za-z0-9_-]{43})$') { throw (New-CastlinkMonitorError 'Owned invitation origin or format does not match.') }
+        $accepted = Invoke-CastlinkMonitorRequest $Binding $cookies '/api/super-admin-access' (@{action='accept';invite=$Matches[1]} | ConvertTo-Json -Compress)
+        if ($accepted.allowed -ne $true) { throw (New-CastlinkMonitorError 'Owner access was not accepted.' 403) }
+    } finally { Remove-Item -LiteralPath $inviteFile -Force -ErrorAction Stop }
     $session = @($cookies.GetCookies([Uri]$Binding.origin) | Where-Object { $_.Name -ceq 'castlink-super-admin-v2' -and $_.Secure -and $_.HttpOnly })
     if ($session.Count -ne 1 -or $session[0].Value -notmatch '^csa2\.[A-Za-z0-9_-]{43}$' -or $session[0].Expires.ToUniversalTime() -le [DateTime]::UtcNow) { throw (New-CastlinkMonitorError 'Owner session cookie is unavailable.') }
     $bytes = [Text.Encoding]::UTF8.GetBytes((@{value=$session[0].Value;expiresUtcTicks=$session[0].Expires.ToUniversalTime().Ticks} | ConvertTo-Json -Compress))
