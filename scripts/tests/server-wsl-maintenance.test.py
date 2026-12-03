@@ -200,6 +200,16 @@ class TransferTest(unittest.TestCase):
                          [*previous['lifecycle']['supportedSources'], 'server-wsl-v'+previous['buildId']]}}
         self.assert_preserved_upgrade(previous, candidate)
 
+    def test_node2_113_upgrades_preserving_data(self):
+        previous = {**STABLE_107, 'version': '1.0.13',
+                    'commit': '372fdc5c211ea4c02bfebd20980f93f147749009',
+                    'buildId': '1.0.13-372fdc5c211e'}
+        candidate = {**previous, 'version': '1.0.14-node2.1', 'commit': 'b'*40,
+                     'buildId': '1.0.14-node2.1-'+'b'*12,
+                     'lifecycle': {**previous['lifecycle'], 'supportedSources':
+                         [*previous['lifecycle']['supportedSources'], 'server-wsl-v'+previous['buildId']]}}
+        self.assert_preserved_upgrade(previous, candidate)
+
     def assert_preserved_upgrade(self, previous, candidate):
         self.source=self.fixture('published-source', previous)
         (self.target/'opt/castlink/release.json').write_text(json.dumps(candidate))
