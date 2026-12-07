@@ -246,6 +246,8 @@ const tests = [
   "hybrid-media-peer.test.cjs",
   "hybrid-media-signalling.test.cjs",
   "hybrid-media-room.cjs",
+  "hybrid-output-state.cjs",
+  "hybrid-output-playback.cjs",
   "guest-audio.cjs",
   "guest-audio-profile-ui.cjs",
   "guest-workspace-media.cjs",

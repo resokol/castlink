@@ -18,6 +18,7 @@ export type DirectMediaOptions = {
   timeoutMs?: number;
   sampleMs?: number;
   stallSamples?: number;
+  videoMaxBitrate?: number;
 };
 const kinds: readonly DirectMediaKind[] = ["video", "audio"];
 type Sample = { direct: boolean; relay: boolean; counts: Partial<Record<DirectMediaKind, number>> };
@@ -102,6 +103,14 @@ export class HybridMediaPeer {
       if (!sender) throw Error("Direct media not negotiated");
       this.assertActive();
       if (sender.track !== (track || null)) await sender.replaceTrack(track || null);
+      if(kind==="video"&&track&&this.options.videoMaxBitrate){
+        const parameters=sender.getParameters();
+        if(parameters.encodings.length){
+          for(const encoding of parameters.encodings)encoding.maxBitrate=this.options.videoMaxBitrate;
+          parameters.degradationPreference="maintain-resolution";
+          await sender.setParameters(parameters);
+        }
+      }
     }
   }
   updateTracks(tracks: DirectMediaTracks) { return this.exclusive(() => this.replace(tracks)); }

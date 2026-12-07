@@ -9,6 +9,7 @@ export function createOutputTrackBindings(video: () => HTMLElement | null, audio
   const bindings = new Map<string, Binding>();
   // Session counters outlive track replacement/reconnection. Retry budgets do not.
   let recoveryAttempts = 0;
+  let directAudio=false;
   let lastRecoveryAt: number | null = null;
   let lastRecoveryReason: string | null = null;
   const release = (kind: string) => {
@@ -21,6 +22,7 @@ export function createOutputTrackBindings(video: () => HTMLElement | null, audio
     binding.element.remove();
   };
   return {
+    setDirectAudio(active:boolean) { if(active===directAudio)return;directAudio=active;const binding=bindings.get("audio"); if(binding)binding.element.muted=active; },
     inspectAudio(): AudioPlaybackDiagnostic {
       const binding = bindings.get("audio");
       const element = binding?.element;
@@ -45,6 +47,7 @@ export function createOutputTrackBindings(video: () => HTMLElement | null, audio
       release(track.kind);
       const element = track.attach();
       element.autoplay = true;
+      if(track.kind==="audio"&&directAudio)element.muted=true;
       if (track.kind === "video") { element.muted = true; (element as HTMLVideoElement).playsInline = true; }
       container.replaceChildren(element);
       bindings.set(track.kind, { track, element, container, attempts: 0 });

@@ -89,6 +89,7 @@ const mocked={
   '@/lib/room-mode':{useRoomMode:()=>({studioOnly:false})},'@/lib/fullscreen':{toggleElementFullscreen:noop},
   '@/lib/studio-video-recovery':{watchStudioVideo:()=>noop},'@/lib/video-quality':{...require('../lib/video-quality.ts'),DEFAULT_GUEST_VIDEO_BITRATE_KBPS:6000},
   '@/lib/guest-video-bitrate':{watchGuestVideoBitrate:()=>noop},'@/lib/livekit-url':{getLiveKitUrl:()=> 'wss://room.example.test'},
+  '@/lib/hybrid-output-client':{startHybridOutputClient:()=>noop},
   '@/lib/use-hybrid-media':{useHybridMedia:()=>({enabled:false,views:{},selectedAudio:{},start:noop,stop:noop,onAudioSelected:noop})},
   '@/lib/personal-monitoring':{usePersonalMonitoring:()=>({participants:[],preferences:{},videoEnabled:()=>true})},
   '@/components/MonitoringControls':{MonitoringControls:component},'@/lib/rtc-telemetry':{startRoomTelemetry:()=>noop,roomTelemetryToken:(room,token)=>routeTokens.get(room)||token,acceptRoomTelemetryToken:(room,source,next)=>{routeTokens.set(room,next);return true;}},

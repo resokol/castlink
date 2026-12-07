@@ -1,0 +1,67 @@
+"use client";
+import { Room, Track } from "livekit-client";
+import { HybridMediaPeer,type DirectMediaTracks,type DirectMediaKind } from "./hybrid-media-peer";
+import { sessionHttpBearer } from "./session-http-bearer";
+import { guestVideoBitrate } from "./video-quality";
+import { hybridExperimentEnabled } from "./hybrid-feature";
+
+export type HybridOutputScope={studioId:string;room:string;token:()=>string|undefined};
+type Negotiation={id:string;guestSid:string;outputSid:string;outputIdentity:string;offer?:string;answer?:string};
+export async function hybridOutputRequest(room:Room,scope:HybridOutputScope,guest:string,body:Record<string,unknown>,signal?:AbortSignal){
+  const token=scope.token(); if(!token||room.state!=="connected")throw Error("Disconnected");
+  const r=await fetch("/api/hybrid-output",{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+sessionHttpBearer(token)},body:JSON.stringify({...body,studioId:scope.studioId,room:scope.room,guest,sid:room.localParticipant.sid}),cache:"no-store",signal});
+  if(!r.ok)throw Error("Direct output unavailable");
+  return r.json();
+}
+const kinds=["video","audio"] as const;
+const sources={video:Track.Source.Camera,audio:Track.Source.Microphone} as const;
+const config={bundlePolicy:"max-bundle" as const,iceServers:[{urls:"stun:turn.node2.castlink.ru:3478"}]};
+function publicationTracks(room:Room):DirectMediaTracks{
+  const local=room.localParticipant,tracks:DirectMediaTracks={};
+  for(const kind of kinds){
+    const pub=local.getTrackPublication(sources[kind]),track=pub?.track?.mediaStreamTrack;
+    if(local.permissions?.canPublish&&(!local.permissions.canPublishSources?.length||local.permissions.canPublishSources.includes(Track.sourceToProto(sources[kind])))&&track?.readyState==="live"&&!pub?.isMuted)tracks[kind]=track;
+  }
+  return tracks;
+}
+export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"guest"|"output",guestIdentity:()=>string,authorized:()=>boolean,onStream?:(stream?:MediaStream)=>void){
+  if(!hybridExperimentEnabled(location.hostname))return()=>{};
+  const abort=new AbortController(),peers=new Map<string,{peer:HybridMediaPeer;accepted:boolean;tracks:DirectMediaTracks;sourceSid:string;outputSid:string}>(),seen=new Set<string>();
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const request=(body:Record<string,unknown>)=>hybridOutputRequest(room,scope,guestIdentity(),body,abort.signal);
+  const close=(id:string)=>{const s=peers.get(id);if(!s)return;peers.delete(id);s.peer.close();if(role==="output")onStream?.();};
+  const clear=()=>{for(const id of peers.keys())close(id);};
+  const allowed=()=>!abort.signal.aborted&&authorized()&&room.state==="connected";
+  const expected=():DirectMediaKind[]=>role==="guest"?[]:kinds.filter(kind=>{const p=room.remoteParticipants.get(guestIdentity())?.getTrackPublication(sources[kind]);return !!p&&!p.isMuted;});
+  async function poll(){
+    try{
+      if(!allowed()||!guestIdentity()){clear();return;}
+      const data=await request({action:"poll"});if(!allowed())return;
+      const sessions=(data.sessions||[]) as Negotiation[];
+      const ids=new Set(sessions.map(s=>s.id));
+      for(const id of peers.keys())if(!ids.has(id))close(id);
+      for(const session of sessions){
+        const current=peers.get(session.id);
+        if(current){
+          if(role==="guest"&&!current.accepted&&session.answer){current.accepted=true;void current.peer.accept({type:"answer",sdp:session.answer}).catch(()=>close(session.id));}
+          continue;
+        }
+        if(seen.has(session.id)||seen.size>=4096||role==="output"&&!session.offer)continue;
+        seen.add(session.id);
+        const tracks=role==="guest"?publicationTracks(room):{};
+        const localSid=room.localParticipant.sid;
+        const remoteIdentity=role==="guest"?session.outputIdentity:guestIdentity();
+        const remoteSid=role==="guest"?session.outputSid:session.guestSid;
+        const sourceSignature=()=>JSON.stringify(expected().map(kind=>[kind,room.remoteParticipants.get(guestIdentity())?.getTrackPublication(sources[kind])?.trackSid]));
+        const signature=sourceSignature();
+        const peer=new HybridMediaPeer({configuration:config,expected,...(role==="guest"?{videoMaxBitrate:guestVideoBitrate(room.localParticipant.metadata)*1000}:{}),allowed:()=>allowed()&&room.localParticipant.sid===localSid&&room.remoteParticipants.get(remoteIdentity)?.sid===remoteSid&&sourceSignature()===signature&&kinds.every(kind=>role==="output"||publicationTracks(room)[kind]===tracks[kind]),onStatus:(state)=>{if(state==="direct"&&role==="output")onStream?.(peer.stream);if(state==="fallback")close(session.id);}});
+        peers.set(session.id,{peer,accepted:false,tracks,sourceSid:session.guestSid,outputSid:session.outputSid});
+        const negotiation=role==="guest"?peer.offer(tracks):peer.answer({type:"offer",sdp:session.offer},{});
+        void negotiation.then(desc=>{if(peers.has(session.id))return request({action:"signal",id:session.id,kind:role==="guest"?"offer":"answer",sdp:desc.sdp});}).catch(()=>close(session.id));
+      }
+    }catch{clear();}
+    finally{if(!abort.signal.aborted)timer=setTimeout(()=>void poll(),1000);}
+  }
+  void poll();
+  return()=>{abort.abort();clearTimeout(timer);clear();};
+}

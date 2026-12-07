@@ -6,10 +6,8 @@ import type { DirectMediaReason, DirectMediaStatus } from "./hybrid-media-peer";
 
 export type HybridView = { state: DirectMediaStatus; stream?: MediaStream; reason?: DirectMediaReason };
 export const emptyHybridViews: Record<string, HybridView> = {};
-/** Explicit build opt-in AND exact node2 hostname. Other builds cannot activate. */
-export function hybridExperimentEnabled(hostname: string) {
-  return process.env.NEXT_PUBLIC_CASTLINK_NODE2_P2P === "1" && hostname === "node2.castlink.ru";
-}
+import { hybridExperimentEnabled } from "./hybrid-feature";
+export { hybridExperimentEnabled } from "./hybrid-feature";
 export function useHybridMedia(room: Room, authorized: boolean) {
   const [enabled, setEnabled] = useState(false);
   const [views, setViews] = useState<Record<string, HybridView>>(emptyHybridViews);

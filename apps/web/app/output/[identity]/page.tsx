@@ -3,6 +3,9 @@ import { remotePcOutputMatches } from '@/lib/remote-pc-sources';
 import { REMOTE_PC_ENDPOINT, REMOTE_PC_PURPOSE, type RemotePcSource } from '@/lib/remote-pc-protocol';
 import { useI18n } from "@/components/I18nProvider";
 import { useVideoRotation } from "@/lib/video-rotation";
+import { hybridExperimentEnabled } from "@/lib/hybrid-feature";
+import { startHybridOutputClient } from "@/lib/hybrid-output-client";
+import { createHybridOutputPlayback } from "@/lib/hybrid-output-playback";
 import { createOutputTrackBindings } from "@/lib/output-track-bindings";
 
 import { getLiveKitUrl } from "@/lib/livekit-url";
@@ -40,8 +43,10 @@ export default function OutputPage() {
   const access = accessState.value;
   const videoRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLDivElement>(null);
+  const directVideoRef=useRef<HTMLDivElement>(null),directAudioRef=useRef<HTMLDivElement>(null);
   const [rotationRoom, setRotationRoom] = useState<Room>();
   useVideoRotation(sourceMode === "camera" ? rotationRoom : undefined, identity, videoRef, true);
+  useVideoRotation(sourceMode === "camera" && hybridExperimentEnabled(typeof window==="undefined"?"":window.location.hostname) ? rotationRoom : undefined, identity, directVideoRef, true);
   const [status, setStatus] = useState("");
   const [audioStatus, setAudioStatus] = useState("");
   const retryAudio = useRef<(() => void) | undefined>(undefined);
@@ -63,7 +68,9 @@ export default function OutputPage() {
     const canPlay = () => !disposed && !stopped && room.state === ConnectionState.Connected;
     let stopTelemetry: (() => void) | undefined;
     const bindings = createOutputTrackBindings(() => videoRef.current, () => audioRef.current);
-    const clearFeed = () => { bindings.clear(); setStatus(""); setAudioStatus(""); };
+    let stopDirect:(()=>void)|undefined;
+    const direct=sourceMode==="camera"&&hybridExperimentEnabled(window.location?.hostname)?createHybridOutputPlayback(()=>directVideoRef.current,()=>directAudioRef.current,()=>videoRef.current,active=>bindings.setDirectAudio(active),()=>{stopDirect?.();stopDirect=undefined;}):undefined;
+    const clearFeed = () => { direct?.clear();bindings.clear(); setStatus(""); setAudioStatus(""); };
     const resumePlayback = (reset = false, reason: "paused" | "manual" | "room-reconnected" = "paused") => {
       if (!canPlay()) return;
       void bindings.resumeAudio(reset, reason).then(result => {
@@ -117,6 +124,7 @@ export default function OutputPage() {
       sourceAbort = undefined;
       clearTimeout(sourceTimer);
       remotePcSources = [];
+      stopDirect?.();stopDirect=undefined;direct?.clear();
       stopTelemetry?.();
       stopTelemetry = undefined;
     };
@@ -191,6 +199,7 @@ export default function OutputPage() {
         stopTelemetry = startRoomTelemetry(room, roomName, token, undefined, access, () => bindings.inspectAudio());
         void room.startAudio().catch(() => undefined);
         restoreTarget();
+        if(direct)stopDirect=startHybridOutputClient(room,{studioId,room:roomName,token:()=>token},"output",()=>identity,canPlay,stream=>{void direct?.select(stream);});
         if (sourceMode === "screen") {
           sourceAbort = new AbortController();
           void pollSources(token, sourceAbort.signal);
@@ -261,6 +270,8 @@ export default function OutputPage() {
     <main className="output-page" data-castlink-clean-output="source">
       <div ref={videoRef} className="output-video" />
       <div ref={audioRef} className="output-audio" />
+      <div ref={directVideoRef} className="output-video" style={{position:"absolute",inset:0,pointerEvents:"none",visibility:"hidden"}} />
+      <div ref={directAudioRef} className="output-audio" />
       {status && <div className="output-status">{t(status)}</div>}
       {audioStatus && !status && <div className="output-status output-audio-status" role="status">{t(audioStatus)} <button type="button" onClick={() => retryAudio.current?.()}>{t("Включить звук")}</button></div>}
     </main>

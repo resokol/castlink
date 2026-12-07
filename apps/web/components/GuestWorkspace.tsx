@@ -44,6 +44,7 @@ import { DEFAULT_GUEST_VIDEO_BITRATE_KBPS, guestCameraHeight } from "@/lib/video
 import { watchGuestVideoBitrate } from "@/lib/guest-video-bitrate";
 import { watchGuestCameraOutbound } from "@/lib/guest-camera-outbound";
 import { getLiveKitUrl } from "@/lib/livekit-url";
+import { startHybridOutputClient } from "@/lib/hybrid-output-client";
 import { useHybridMedia } from "@/lib/use-hybrid-media";
 import { usePersonalMonitoring, type MonitorPreference } from "@/lib/personal-monitoring";
 import { MonitoringControls } from "@/components/MonitoringControls";
@@ -237,6 +238,11 @@ export function GuestWorkspace({ initialRoomName, initialStudioId, entryPath = "
     return () => { room.off(RoomEvent.ParticipantNameChanged, syncGuestName).off(RoomEvent.Connected, syncGuestName).off(RoomEvent.Reconnected, syncGuestName); };
   }, [room, identity]);
   const hybrid = useHybridMedia(room, !!choices && !staffTransitioning && !privateReplyBusy);
+  useEffect(()=>{
+    if(!hybrid.enabled||!token||!identity)return;
+    return startHybridOutputClient(room,{studioId,room:roomName,token:()=>token},"guest",()=>identity,()=>!sessionStopping.current&&!privateReplyBusyRef.current);
+  },[room,studioId,roomName,identity,token,hybrid.enabled]);
+
   const monitoring = usePersonalMonitoring(room, roomName, studioOnly, undefined, entrySettings?.noGuestAudio === true, choices?.listenGain ?? 100, true);
   useEffect(() => watchGuestMicrophoneGain(room, () => choicesRef.current?.micGain ?? 100, setDeviceError), [room]);
   useEffect(() => watchGuestAudioPermissions(room), [room]);
