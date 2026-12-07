@@ -7,7 +7,7 @@ import { sameOrigin } from "@/lib/access";
 
 const response=(body:unknown,status=200)=>NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});
 export async function POST(request:NextRequest){
-  if(process.env.NEXT_PUBLIC_CASTLINK_NODE2_P2P!=="1"||request.nextUrl.hostname!=="node2.castlink.ru"||!sameOrigin(request))return response({},403);
+  if(process.env.NEXT_PUBLIC_CASTLINK_NODE2_P2P!=="1"||request.headers.get("host")?.toLowerCase()!=="node2.castlink.ru"||!sameOrigin(request))return response({},403);
   try{
     const raw=await request.text();if(raw.length>18000)return response({},413);
     const body=JSON.parse(raw);const studioId=validateStudioId(body.studioId),room=body.room,guest=body.guest;
