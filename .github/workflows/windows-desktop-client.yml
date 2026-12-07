@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   package:
-    runs-on: [self-hosted, Windows, castlink]
+    runs-on: windows-2025
     defaults:
       run:
         # Use the built-in identifier: runner supplies .ps1 and propagates native exit codes.
@@ -30,7 +30,7 @@ jobs:
       - uses: pnpm/action-setup@v6.1.1
         with:
           version: 12.23.0
-          dest: 'D:\GitHub\CastLink-Internal\cache\pnpm-setup'
+          dest: '${{ runner.temp }}\pnpm-setup'
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 26.13.1
