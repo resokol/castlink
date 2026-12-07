@@ -96,13 +96,17 @@ test('actual GitHub write denial stops an Actions publication before any asset u
  assert.equal(calls.filter(a=>a.includes('POST')).length,1);
  assert.ok(calls.every(a=>!a[1].includes('uploads.github.com')&&!a.includes('PATCH')));
 });
-test('manual workflows retain build-only default, canonical credentials and D-based Windows pnpm setup',()=>{
+test('manual workflows retain build-only default, canonical credentials and hosted Windows pnpm setup',()=>{
  for(const name of ['windows-desktop-client.yml','easy-setup-packages.yml']){
   const s=fs.readFileSync(path.resolve(__dirname,'../../.github/workflows',name),'utf8').replace(/\r\n/g,'\n');
   assert.match(s,/publish:\s*\n\s*description:[^\n]*\n\s*type: boolean\n\s*default: false/);
   assert.doesNotMatch(s,/release_destination:|CASTLINK_RELEASE_DESTINATION:|CASTLINK_RELEASES_TOKEN/);
   assert.match(s,/GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
   assert.match(s,/permissions:\s*\n\s*contents: write/);
-  if(name==='windows-desktop-client.yml')assert.match(s,/dest: 'D:\\GitHub\\CastLink-Internal\\cache\\pnpm-setup'/);
+  if(name==='windows-desktop-client.yml'){
+   assert.match(s,/runs-on: windows-2025/);
+   assert.ok(s.includes("dest: '${{ runner.temp }}\\pnpm-setup'"));
+   assert.doesNotMatch(s,/self-hosted|CastLink-Internal/);
+  }
  }
 });
