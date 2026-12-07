@@ -52,7 +52,7 @@ function Open-CastlinkNativeMaintenance($Binding,[string]$Language){
 function Get-CastlinkNativePanelText([string]$Key,[string]$Language='ru') {
   $catalog=@{
     statistics=@('Статистика сервера','Server statistics','服务器统计'); export=@('Экспорт ZIP за 24 часа','Export 24-hour ZIP','导出24小时 ZIP');
-    rooms=@('Комнаты: настроено / активно','Rooms: configured / active','房间：已配置 / 活跃'); participants=@('Подключения / кастеры','Connections / casters','连接 / 推流者');
+    rooms=@('Комнаты: настроено / активно','Rooms: configured / active','房间：已配置 / 活跃'); roomInventory=@('Все комнаты сервера','All server rooms','服务器所有房间'); noRooms=@('Нет настроенных комнат','No configured rooms','没有配置的房间'); participants=@('Подключения / кастеры','Connections / casters','连接 / 推流者');
     cpu=@('CPU','CPU','CPU'); memory=@('Память','Memory','内存'); disk=@('Диск данных','Data disk','数据磁盘'); network=@('Сеть: вход / выход, Мбит/с','Network: in / out, Mbps','网络：入站 / 出站，Mbps');
     uptime=@('Время работы web','Web process uptime','Web 进程运行时间'); rss=@('Память процесса web','Web process memory','Web 进程内存');
     loading=@('Проверяю службы…','Checking services…','正在检查服务…'); running=@('CastLink работает','CastLink is running','CastLink 正在运行');
@@ -176,12 +176,13 @@ function Add-CastlinkNativeStatisticsView($Window) {
   <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock x:Name="StatisticsTitle" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/><Button x:Name="Export24h" Grid.Column="1" MinHeight="36" Padding="12,7"/></Grid>
   <TextBlock x:Name="StatisticsFreshness" Foreground="{DynamicResource MutedBrush}" Margin="0,7,0,10" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
   <Grid x:Name="MetricGrid"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions></Grid>
+  <Expander x:Name="RoomInventory" Margin="0,8,0,0" Visibility="Collapsed"><ScrollViewer MaxHeight="190" VerticalScrollBarVisibility="Auto"><TextBlock x:Name="RoomInventoryNames" Margin="8,6" TextWrapping="Wrap"/></ScrollViewer></Expander>
   <TextBlock x:Name="StatisticsScope" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,8,0,0"/>
   <TextBlock x:Name="MoscowClock" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
 </StackPanel>
 '@
   $view=[Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
-  $controls=@{root=$view;title=$view.FindName('StatisticsTitle');freshness=$view.FindName('StatisticsFreshness');export=$view.FindName('Export24h');scope=$view.FindName('StatisticsScope');clock=$view.FindName('MoscowClock');metrics=@{}}
+  $controls=@{root=$view;title=$view.FindName('StatisticsTitle');freshness=$view.FindName('StatisticsFreshness');export=$view.FindName('Export24h');scope=$view.FindName('StatisticsScope');clock=$view.FindName('MoscowClock');roomInventory=$view.FindName('RoomInventory');roomInventoryNames=$view.FindName('RoomInventoryNames');metrics=@{}}
   $grid=$view.FindName('MetricGrid');$index=0
   foreach($key in @('rooms','participants','cpu','memory','disk','network','uptime','rss')){
     if($index%2 -eq 0){$null=$grid.RowDefinitions.Add((New-Object Windows.Controls.RowDefinition))}
@@ -222,6 +223,15 @@ function Update-CastlinkNativePanelView($Window,$State) {
     (Get-CastlinkNativePanelText updated $language)+' '+[DateTimeOffset]::FromUnixTimeMilliseconds([long]$snapshot.latest.at).ToOffset([TimeSpan]::FromHours(3)).ToString('HH:mm:ss')+' UTC+3'
   }else{Get-CastlinkNativePanelText $freshness $language}
   $sample=if($snapshot){$snapshot.latest}else{$null}
+  if($view.roomInventory){
+    $view.roomInventory.Header=Get-CastlinkNativePanelText roomInventory $language
+    if($snapshot -and $snapshot.PSObject.Properties['roomInventory'] -and $freshness -ceq 'fresh'){
+      $entries=@($snapshot.roomInventory)
+      $multipleStudios=@($entries.studioId | Sort-Object -Unique).Count -gt 1
+      $view.roomInventoryNames.Text=if($entries.Count){($entries | ForEach-Object {if($multipleStudios){[string]$_.studioId+' / '+[string]$_.name}else{[string]$_.name}}) -join [Environment]::NewLine}else{Get-CastlinkNativePanelText noRooms $language}
+      $view.roomInventory.Visibility='Visible'
+    }else{$view.roomInventory.Visibility='Collapsed';$view.roomInventoryNames.Text=''}
+  }
   $view.metrics.rooms.value.Text=(Format-CastlinkNativeNumber $sample.configuredRooms)+' / '+(Format-CastlinkNativeNumber $sample.activeRooms)
   $view.metrics.participants.value.Text=(Format-CastlinkNativeNumber $sample.connections)+' / '+(Format-CastlinkNativeNumber $sample.casters)
   $view.metrics.cpu.value.Text=Format-CastlinkNativeNumber $sample.cpuPercent ' %'

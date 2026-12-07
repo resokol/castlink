@@ -74,10 +74,14 @@ try {
     $script:fixtureNow = 1700000000000L
     $script:fixtureSnapshot = [pscustomobject]@{generatedAt=$script:fixtureNow;scope='wsl';intervalMs=5000;retentionMs=86400000;windowMs=86400000;resolutionMs=120000;aggregation='max';storage=[pscustomobject]@{state='ok';droppedEvents=3;samplerRunning=$true};latest=[pscustomobject]@{at=$script:fixtureNow;cpuPercent=0};history=@([pscustomobject]@{at=$script:fixtureNow;cpuPercent=0;connections=$null;memoryUsedBytes=1048576;password='PRIVATE_METRIC';services=[pscustomobject]@{web='ok';livekit='unavailable';roomStore='ok'}})}
     function Get-CastlinkMonitorSession($Binding) { return (New-Object Net.CookieContainer) }
-    $script:fixtureDenied = $true; $script:fixturePageCalls = 0
+    $script:fixtureDenied = $true; $script:fixturePageCalls = 0; $script:fixtureInventorySupported = $true
     function Invoke-CastlinkMonitorRequest($Binding, $Cookies, [string]$Path, [string]$Body = '') {
         if ($script:fixtureDenied) { throw (New-CastlinkMonitorError 'Access denied.' 403) }
-        if ($Path -eq '/api/super-admin/metrics?range=24h') { return $script:fixtureSnapshot }
+        if ($Path -eq '/api/super-admin/metrics?range=24h') { return ($script:fixtureSnapshot | ConvertTo-Json -Depth 10 | ConvertFrom-Json) }
+        if ($Path -eq '/api/super-admin/room-inventory') {
+            if (-not $script:fixtureInventorySupported) { throw (New-CastlinkMonitorError 'Missing endpoint' 404) }
+            return [pscustomobject]@{rooms=@([pscustomobject]@{studioId='studio-default';name='DEADLOCK'},[pscustomobject]@{studioId='studio-default';name='VIEW'})}
+        }
         $script:fixturePageCalls++
         $id = if ($Path -match 'cursor=') { 1 } else { 2 }
         return [pscustomobject]@{retentionMs=86400000;events=@([pscustomobject]@{id=$id;at=$script:fixtureNow-$id;level='warn';event='server.livekit.unavailable';fields=[pscustomobject]@{status=503;password='PRIVATE_EVENT';participant='PRIVATE_PARTICIPANT';reason='https://private.invalid';token='csa2.PRIVATE'}});nextCursor=$(if ($id -eq 2) { 2 } else { $null });storage=[pscustomobject]@{state='ok';droppedEvents=3;samplerRunning=$true}}
@@ -88,6 +92,10 @@ try {
     $script:fixtureDenied = $false
     $snapshot = Get-CastlinkNativeMonitorSnapshot -BindingFile $bindingFile
     Assert ($snapshot.latest.cpuPercent -eq 0 -and $snapshot.scope -ceq 'wsl' -and $null -eq $snapshot.history[0].connections) 'Measured zero or unavailable shape was changed'
+    Assert (@($snapshot.roomInventory).Count -eq 2 -and $snapshot.roomInventory[0].name -ceq 'DEADLOCK') 'Local panel inventory is missing'
+    $script:fixtureInventorySupported = $false
+    $snapshot = Get-CastlinkNativeMonitorSnapshot -BindingFile $bindingFile
+    Assert ($snapshot.latest.cpuPercent -eq 0 -and -not $snapshot.PSObject.Properties['roomInventory']) 'Older server lost statistics without inventory support'
     $destination = Join-Path $temporary 'monitor.zip'
     $summary = Export-CastlinkNativeMonitorBundle -BindingFile $bindingFile -Destination $destination
     Assert ($summary.eventRecords -eq 2 -and $summary.eventPages -eq 2 -and -not $summary.eventsTruncated -and $summary.historyAggregated) 'Pagination or aggregation summary is wrong'
@@ -143,6 +151,7 @@ try {
                 Assert ($Cookies.GetCookies([Uri]$Binding.origin).Count -eq 1) 'Metrics require an owner session'
                 return $script:fixtureSnapshot
             }
+            if ($Path -ceq '/api/super-admin/room-inventory') { throw (New-CastlinkMonitorError 'Missing endpoint' 404) }
             Assert ($Path -ceq '/api/super-admin-access') 'Unexpected auth endpoint'
             if (-not $script:fixtureReachable) { throw (New-CastlinkMonitorError 'Unavailable' 503) }
             if (-not $Body) { return [pscustomobject]@{allowed=$false} }

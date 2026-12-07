@@ -155,10 +155,11 @@ function Invoke-CastlinkNativeControlAction {
     Update-CastlinkNativePanelView $window $state
     if($view.metrics.cpu.value.Text -cne '—' -or $view.metrics.rooms.value.Text -cne '— / —'){throw 'Empty view invented data'}
     if($window.FindName('Services').Text -match 'Docker' -or $window.FindName('RecoveryDetails').Visibility -ne 'Collapsed'){throw 'WSL view retained unrelated Docker controls'}
-    $sample=[pscustomobject]@{at=$at;configuredRooms=2;activeRooms=1;connections=3;casters=2;cpuPercent=0;memoryUsedBytes=1073741824;memoryTotalBytes=2147483648;diskUsedBytes=0;diskTotalBytes=2147483648;networkInMbps=0;networkOutMbps=$null;processRssBytes=1048576;processUptimeSec=60;services=[pscustomobject]@{web='ok';livekit='ok';roomStore='ok'}}
-    $state.snapshot=[pscustomobject]@{latest=$sample;history=@($sample);nativeStatus=$null}
+    $sample=[pscustomobject]@{at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();configuredRooms=2;activeRooms=1;connections=3;casters=2;cpuPercent=0;memoryUsedBytes=1073741824;memoryTotalBytes=2147483648;diskUsedBytes=0;diskTotalBytes=2147483648;networkInMbps=0;networkOutMbps=$null;processRssBytes=1048576;processUptimeSec=60;services=[pscustomobject]@{web='ok';livekit='ok';roomStore='ok'}}
+    $state.snapshot=[pscustomobject]@{latest=$sample;history=@($sample);nativeStatus=$null;roomInventory=@([pscustomobject]@{name='DEADLOCK';studioId='studio-default'},[pscustomobject]@{name='VIEW';studioId='studio-default'})}
     Update-CastlinkNativePanelView $window $state
     if($view.metrics.cpu.value.Text -cne '0 %' -or $view.metrics.network.value.Text -cne '0 / —'){throw 'View lost unknown versus measured zero'}
+    if($view.roomInventory.Visibility -ne 'Visible' -or $view.roomInventoryNames.Text -cne ('DEADLOCK'+[Environment]::NewLine+'VIEW')){throw 'Local panel room list is missing'}
     $state.language='en';Update-CastlinkNativePanelView $window $state
     if($view.title.Text -cne 'Server statistics' -or $view.export.Content -cne 'Export 24-hour ZIP'){throw 'Native statistics translation failed'}
     $state.pendingControl='Stop';Update-CastlinkNativePanelView $window $state

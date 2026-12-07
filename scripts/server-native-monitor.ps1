@@ -73,7 +73,7 @@ function Invoke-CastlinkMonitorInstaller($Binding, [ValidateSet('OwnerAccess')][
 }
 
 function Invoke-CastlinkMonitorRequest($Binding, [Net.CookieContainer]$Cookies, [string]$Path, [string]$Body = '') {
-    if ($Path -notmatch '^/api/(super-admin-access|super-admin/metrics\?range=24h|super-admin/events\?level=all(?:&cursor=[1-9][0-9]{0,15})?)$') { throw (New-CastlinkMonitorError 'Unsupported native monitor request.') }
+    if ($Path -notmatch '^/api/(super-admin-access|super-admin/room-inventory|super-admin/metrics\?range=24h|super-admin/events\?level=all(?:&cursor=[1-9][0-9]{0,15})?)$') { throw (New-CastlinkMonitorError 'Unsupported native monitor request.') }
     $response = $null; $stream = $null; $memory = New-Object IO.MemoryStream
     try {
         # HttpWebRequest uses Windows system roots and normal hostname validation.
@@ -170,6 +170,17 @@ function Get-CastlinkNativeMonitorSnapshot {
         try { $snapshot = Invoke-CastlinkMonitorRequest $binding $cookies '/api/super-admin/metrics?range=24h' }
         catch { if ($_.Exception.Data['StatusCode'] -in @(401,403)) { Remove-Item -LiteralPath (Join-Path $binding.installRoot 'native-monitor-session.dat') -Force -ErrorAction SilentlyContinue }; throw }
         Assert-CastlinkMonitorSnapshot $snapshot
+        # Older servers may not have the inventory endpoint. Keep metrics independent of that capability.
+        try {
+            $inventory = Invoke-CastlinkMonitorRequest $binding $cookies '/api/super-admin/room-inventory'
+            if ($null -ne $inventory.rooms -and @($inventory.rooms).Count -le 10000) {
+                $names = @($inventory.rooms | ForEach-Object {
+                    if ($_.name -isnot [string] -or $_.name.Length -lt 1 -or $_.name.Length -gt 100 -or $_.studioId -isnot [string]) { throw 'Invalid room inventory' }
+                    [pscustomobject]@{name=$_.name;studioId=$_.studioId}
+                })
+                $snapshot | Add-Member -NotePropertyName roomInventory -NotePropertyValue $names -Force
+            }
+        } catch { }
         return $snapshot
     } finally { $lease.Dispose() }
 }
