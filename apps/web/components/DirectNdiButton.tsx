@@ -49,10 +49,10 @@ export function DirectNdiButton({ url, name, className }: { url: string; name: s
     : locale === "zh-CN"
       ? state === "runtime-missing" ? "安装 NDI Runtime" : failed || state === "error" ? "NDI 错误，重试" : active ? "关闭 NDI" : "开启 NDI"
       : state === "runtime-missing" ? "Install NDI Runtime" : failed || state === "error" ? "NDI error. Retry" : active ? "Stop NDI" : "Start NDI";
-  return <button type="button" className={className} data-ndi-state={state || "off"} aria-label={label + " · " + name}
+  return <button type="button" className={className} data-ndi-state={state || "off"} data-ndi-error={failed || state === "error" || state === "runtime-missing" || undefined} aria-label={label + " · " + name}
     title={label} aria-pressed={active} disabled={busy || state === "starting" || state === "stopping"}
     onClick={() => {
       setBusy(true); setFailed(false);
       void bridge.toggle({ url, name }).then(setStates).catch(() => setFailed(true)).finally(() => setBusy(false));
-    }}><span>{state === "source" ? "● NDI" : active ? "◌ NDI" : failed || state === "error" || state === "runtime-missing" ? "! NDI" : "NDI"}</span></button>;
+    }}><span>NDI</span></button>;
 }
