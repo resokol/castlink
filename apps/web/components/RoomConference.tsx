@@ -15,6 +15,9 @@ import { RemotePcTileControls } from './RemotePcTileControls';
 import { useRemotePcTile } from '@/lib/use-remote-pc-tile';
 import { remotePcHumanTracks } from '@/lib/remote-pc-sources';
 import { Track } from "livekit-client";
+import { HybridVideo, HybridAudio } from "./HybridMediaPlayback";
+import type { HybridView } from "@/lib/use-hybrid-media";
+import type { MonitorPreference } from "@/lib/personal-monitoring";
 import { isVerifiedTalkback } from "@/lib/talkback-policy";
 import { useVideoRotation } from "@/lib/video-rotation";
 import { ScreenShareButton } from "@/components/ScreenShareButton";
@@ -24,7 +27,7 @@ import { RoomChat } from "@/components/RoomChat";
 import { MonitorVideoPauseBadge } from "./MonitorVideoPauseBadge";
 import type { RoomChatSession } from "@/lib/use-persistent-room-chat";
 import { useRoomContext, useEnsureTrackRef, type ParticipantTileProps, useTracks, ParticipantTile, AudioTrack, ControlBar, ChatToggle, LayoutContextProvider, useCreateLayoutContext } from "@livekit/components-react";
-function RotatedParticipantTile(props: ParticipantTileProps & {displayName?:string;readOnly?:boolean}) {
+function RotatedParticipantTile(props: ParticipantTileProps & {displayName?:string;readOnly?:boolean;hybridView?:HybridView;hybridStop?:(identity:string)=>void}) {
   const { t, locale } = useI18n();
   const room = useRoomContext(), track = useEnsureTrackRef(props.trackRef);
   const ref = useRef<HTMLDivElement>(null);
@@ -56,7 +59,8 @@ function RotatedParticipantTile(props: ParticipantTileProps & {displayName?:stri
     return () => { stopChrome?.(); document.removeEventListener("keydown", escape); if (element) exitCssFullscreen(element); };
   }, []);
   return <div className="castlink-tile-shell" tabIndex={grant || remoteInput.available ? 0 : undefined} aria-label={grant ? (locale === 'ru' ? 'Презентация: стрелки влево/вправо, щелчок — вперёд' : locale === 'en' ? 'Presentation: left/right arrows, click for next' : '演示：左右方向键，点击下一页') : undefined} onKeyDown={input} onClick={input} data-remote-pc-alias={!!props.displayName || undefined} data-presentation-controls={!!grant || undefined} data-local-camera={track.participant.isLocal && track.source === Track.Source.Camera || undefined} ref={shell}>
-    <ParticipantTile {...props} ref={ref} />
+    <ParticipantTile {...(({hybridView: _hybridView, hybridStop: _hybridStop, ...tile}) => tile)(props)} ref={ref} />
+    {track.source === Track.Source.Camera && !track.participant.isLocal && props.hybridView && props.hybridStop && <HybridVideo room={room} identity={track.participant.identity} view={props.hybridView} enabled={!!track.publication?.track && !track.publication?.isMuted} onFailure={props.hybridStop} />}
     {props.readOnly && <MonitorVideoPauseBadge connection={room.state} publication={track.publication} />}
     {props.displayName && <span className="remote-pc-owner-label">{props.displayName}</span>}
     <RemotePcTileControls control={remoteInput} />
@@ -68,16 +72,16 @@ function RotatedParticipantTile(props: ParticipantTileProps & {displayName?:stri
 }
 
 /** Filter before AudioTrack creates any playback element; monitoring owns subscriptions. */
-export function ConferenceAudioRenderer({ studioOnly, noGuestAudio = false }: { studioOnly: boolean; noGuestAudio?: boolean }) {
+export function ConferenceAudioRenderer({ studioOnly, noGuestAudio = false, directAudio }: { studioOnly: boolean; noGuestAudio?: boolean; directAudio?:Record<string,boolean> }) {
   const tracks = useTracks([Track.Source.Microphone, Track.Source.ScreenShareAudio, Track.Source.Unknown], { onlySubscribed: true });
   const room=useRoomContext(),remotePc=useRemotePc(room);
   const audible = remotePcHumanTracks(room,tracks,remotePc.sources).filter(({trackRef:track,owner}) => !owner.isLocal && track.publication?.kind === Track.Kind.Audio &&
     (!studioOnly || owner.identity.startsWith("studio-panel-") || isVerifiedTalkback(track.participant)) &&
-    (!noGuestAudio || !owner.identity.startsWith("guest-")));
+    (!noGuestAudio || !owner.identity.startsWith("guest-")) && !(track.source === Track.Source.Microphone && directAudio?.[owner.identity]));
   return <div style={{ display: "none" }}>{audible.map(({trackRef}) => <AudioTrack key={`${trackRef.participant.identity}:${trackRef.publication.trackSid}`} trackRef={trackRef} />)}</div>;
 }
 
-function RoomConferenceContent({ chatSession, studioOnly, onLeave, readOnly = false, microphoneControl, cameraControl, controlsDisabled = false, noGuestAudio = false, showLeaveButton = true, workspaceLayout = false, extraControls, settingsControl, transportControl, selfPreviewVisible = true, onToggleSelfPreview, sceneControlsTarget }: { sceneControlsTarget?: HTMLElement | null; selfPreviewVisible?: boolean; onToggleSelfPreview?: () => void; workspaceLayout?: boolean; transportControl?: ReactNode; extraControls?: ReactNode; settingsControl?: ReactNode; chatSession?: RoomChatSession; showLeaveButton?: boolean; noGuestAudio?: boolean; studioOnly: boolean; onLeave: () => void; readOnly?: boolean; microphoneControl?: ReactNode; cameraControl?: ReactNode; controlsDisabled?: boolean }) {
+function RoomConferenceContent({ chatSession, studioOnly, onLeave, readOnly = false, microphoneControl, cameraControl, controlsDisabled = false, noGuestAudio = false, showLeaveButton = true, workspaceLayout = false, extraControls, settingsControl, transportControl, selfPreviewVisible = true, onToggleSelfPreview, sceneControlsTarget, hybrid }: { hybrid?: {views:Record<string,HybridView>;selectedAudio:Record<string,boolean>;onAudioSelected:(identity:string,ready:boolean)=>void;stop:(identity:string)=>void;preferences:Record<string,MonitorPreference>;output?:string;listenGain?:number}; sceneControlsTarget?: HTMLElement | null; selfPreviewVisible?: boolean; onToggleSelfPreview?: () => void; workspaceLayout?: boolean; transportControl?: ReactNode; extraControls?: ReactNode; settingsControl?: ReactNode; chatSession?: RoomChatSession; showLeaveButton?: boolean; noGuestAudio?: boolean; studioOnly: boolean; onLeave: () => void; readOnly?: boolean; microphoneControl?: ReactNode; cameraControl?: ReactNode; controlsDisabled?: boolean }) {
   const { t, locale } = useI18n();
   const room = useRoomContext();
   const tracks = useTracks([{ source: Track.Source.Camera, withPlaceholder: true }, { source: Track.Source.ScreenShare, withPlaceholder: false }], { onlySubscribed: false });
@@ -99,7 +103,7 @@ function RoomConferenceContent({ chatSession, studioOnly, onLeave, readOnly = fa
     id: `${owner.identity}:${owner.sid}:${track.source}`,
     identity: owner.identity,
     kind: track.source === Track.Source.ScreenShare ? 'screen' : 'camera',
-    node: <RotatedParticipantTile readOnly={readOnly} trackRef={track} displayName={owner!==track.participant ? owner.name||owner.identity : undefined} />,
+    node: <RotatedParticipantTile readOnly={readOnly} trackRef={track} displayName={owner!==track.participant ? owner.name||owner.identity : undefined} hybridView={hybrid?.views[owner.identity]} hybridStop={hybrid?.stop} />,
     primaryVideo: workspaceLayout && !readOnly && !track.participant.isLocal ? track.publication : undefined,
     secondaryOnly: workspaceLayout && studioOnly && track.participant.isLocal && track.source === Track.Source.Camera,
     hidden: workspaceLayout && track.participant.isLocal && track.source === Track.Source.Camera && !selfPreviewVisible,
@@ -151,7 +155,8 @@ function RoomConferenceContent({ chatSession, studioOnly, onLeave, readOnly = fa
       {!studioOnly && <RoomChat visible={showChat} persistent={false} session={chatSession} />}
       {workspaceLayout && footer}
     </LayoutContextProvider>
-    <ConferenceAudioRenderer studioOnly={studioOnly} noGuestAudio={noGuestAudio} />
+    <ConferenceAudioRenderer studioOnly={studioOnly} noGuestAudio={noGuestAudio} directAudio={hybrid?.selectedAudio} />
+    {hybrid && <HybridAudio views={hybrid.views} preferences={hybrid.preferences} output={hybrid.output} listenGain={hybrid.listenGain} selected={hybrid.selectedAudio} onSelected={hybrid.onAudioSelected} onFailure={hybrid.stop} />}
   </div></CasterToolbarSlots.Provider>;
 }
 

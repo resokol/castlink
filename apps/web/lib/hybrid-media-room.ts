@@ -9,6 +9,7 @@ type Session = {
   remoteSid: string;
   peer: HybridMediaPeer;
   tracks: DirectMediaTracks;
+  incoming: string;
 };
 export type HybridRoomOptions = {
   configuration: RTCConfiguration;
@@ -46,8 +47,11 @@ export function createHybridMediaRoom(room: Room, options: HybridRoomOptions) {
   };
   const expected = (remote: RemoteParticipant) => kinds.filter(kind => {
     const publication = remote.getTrackPublication(sources[kind]);
-    return !!publication && !publication.isMuted;
+    return remote.permissions?.canPublish === true &&
+      (!remote.permissions.canPublishSources?.length || remote.permissions.canPublishSources.includes(Track.sourceToProto(sources[kind]))) &&
+      !!publication && !publication.isMuted;
   });
+  const incomingSignature = (remote: RemoteParticipant) => JSON.stringify(expected(remote).map(kind=>[kind,remote.getTrackPublication(sources[kind])?.trackSid]));
   const send = (session: Session, kind: HybridSignal["kind"], sdp?: string) => {
     if (!allowed(session.remote, session.localSid) || session.remote.sid !== session.remoteSid) throw Error("Direct media authority changed");
     return local.publishData(encodeHybridSignal({version:1,session:session.id,senderSid:session.localSid,receiverSid:session.remoteSid,kind,...(sdp !== undefined ? {sdp} : {})}),
@@ -67,12 +71,12 @@ export function createHybridMediaRoom(room: Room, options: HybridRoomOptions) {
   function open(remote: RemoteParticipant, id: string): Session {
     if (!allowed(remote) || sessions.has(remote.identity) || seen.has(id) || seen.size >= 4096) throw Error("Direct media session unavailable");
     const localSid = local.sid, remoteSid = remote.sid;
-    const tracks = outgoing(remote);
+    const tracks = outgoing(remote), incoming = incomingSignature(remote);
     let session: Session;
     const peer = new HybridMediaPeer({
       configuration: options.configuration,
       expected: () => expected(remote),
-      allowed: () => allowed(remote, localSid) && remote.sid === remoteSid && kinds.every(kind => outgoing(remote)[kind] === tracks[kind]),
+      allowed: () => allowed(remote, localSid) && remote.sid === remoteSid && incomingSignature(remote) === incoming && kinds.every(kind => outgoing(remote)[kind] === tracks[kind]),
       onStatus: (state, reason) => {
         if (state === "preparing") return;
         if (sessions.get(remote.identity) !== session) return;
@@ -81,7 +85,7 @@ export function createHybridMediaRoom(room: Room, options: HybridRoomOptions) {
       },
     });
     seen.add(id);
-    session = {id, remote, localSid, remoteSid, peer, tracks};
+    session = {id, remote, localSid, remoteSid, peer, tracks, incoming};
     sessions.set(remote.identity, session);
     options.onState(remote.identity,"preparing");
     return session;
@@ -118,12 +122,12 @@ export function createHybridMediaRoom(room: Room, options: HybridRoomOptions) {
   };
   const invalidate = () => {
     for (const session of sessions.values()) {
-      if (!allowed(session.remote,session.localSid) || session.remote.sid !== session.remoteSid || kinds.some(kind => outgoing(session.remote)[kind] !== session.tracks[kind])) finish(session,true,"permission");
+      if (!allowed(session.remote,session.localSid) || session.remote.sid !== session.remoteSid || incomingSignature(session.remote) !== session.incoming || kinds.some(kind => outgoing(session.remote)[kind] !== session.tracks[kind])) finish(session,true,"permission");
     }
   };
   const disconnect = () => { for (const session of sessions.values()) finish(session,false,"ice"); };
   const changes = [RoomEvent.LocalTrackPublished,RoomEvent.LocalTrackUnpublished,RoomEvent.TrackMuted,RoomEvent.TrackUnmuted,
-    RoomEvent.ParticipantPermissionsChanged,RoomEvent.ParticipantMetadataChanged,RoomEvent.ParticipantDisconnected,RoomEvent.ActiveDeviceChanged];
+    RoomEvent.TrackPublished,RoomEvent.TrackUnpublished,RoomEvent.ParticipantPermissionsChanged,RoomEvent.ParticipantMetadataChanged,RoomEvent.ParticipantDisconnected,RoomEvent.ActiveDeviceChanged];
   for (const event of changes) room.on(event,invalidate);
   room.on(RoomEvent.DataReceived,receive).on(RoomEvent.Reconnecting,disconnect).on(RoomEvent.Disconnected,disconnect);
   return { start, stop, close() {

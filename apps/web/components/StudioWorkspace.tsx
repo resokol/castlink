@@ -63,6 +63,8 @@ import type { StudioMediaDiagnostic } from "@/lib/telemetry-types";
 import { createStudioOutboundSample, selectStudioOutboundView, selectStudioGraphSource, receiveStudioActual, type StudioOutboundSample, type StudioGraphSourceMode } from "@/lib/studio-outbound-stats";
 import { readControlResponse } from "@/lib/control-response";
 import { RoomContext } from "@livekit/components-react";
+import { useHybridMedia, type HybridView } from "@/lib/use-hybrid-media";
+import { HybridVideo, HybridAudio } from "@/components/HybridMediaPlayback";
 import { ConferenceAudioRenderer } from "@/components/RoomConference";
 import { clearTransferSnapshot, type TransferSnapshot } from "@/lib/client-transfer";
 import { resolveParticipantRole } from "@/lib/participant-role";
@@ -157,12 +159,13 @@ async function acquireStudioClientId(studioId: string) {
   return holder.__studioClientLease;
 }
 
-function GuestPreview({ room, identity, name, preference = defaultMonitor, onChange }: {
+function GuestPreview({ room, identity, name, preference = defaultMonitor, onChange, hybridView, hybridStop }: { hybridView?:HybridView;hybridStop?:(identity:string)=>void;
   room: Room; identity: string; name: string; preference?: MonitorPreference; onChange: (patch: Partial<MonitorPreference>) => void;
 }) {
   const { t, locale } = useI18n();
   return <div className="guest-preview-cell">
     <div className="studio-guest-video-wrap"><RemoteVideoPreview room={room} identity={identity} screen={false} enabled={preference.video} studioImage />
+      {hybridView && hybridStop && <HybridVideo room={room} identity={identity} view={hybridView} enabled={preference.video} studioImage onFailure={hybridStop} />}
       <button className="preview-fullscreen" title={t("Во весь экран")} onClick={(event) => { const target = event.currentTarget.parentElement; if (target) void toggleElementFullscreen(target); }}>⛶</button>
     </div>
   </div>;
@@ -449,6 +452,7 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
   const studioRoleRef = useRef(studioRole);
   studioRoleRef.current = studioRole;
   const transferLeavingRef = useRef(false);
+  const hybrid = useHybridMedia(room, studioRole === "primary" && !studioOnly);
   const [studioClientId, setStudioClientId] = useState("");
   const [studioEpoch, setStudioEpoch] = useState(0);
   const chatRefreshParams = new URLSearchParams({ studioId, room: roomName, role: studioRole === "primary" ? "studio-panel" : "studio-moderator", clientId: studioClientId });
@@ -1630,7 +1634,7 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
           finally { setClaimBusy(false); }
         }}>{t("Принять управление")}</button>}{translateWorkspaceMessage(t, status)}</div>
       </div>
-      <RoomContext.Provider value={room}><ConferenceAudioRenderer studioOnly={false} noGuestAudio={studioOnly} /></RoomContext.Provider>
+      <RoomContext.Provider value={room}><ConferenceAudioRenderer studioOnly={false} noGuestAudio={studioOnly} directAudio={hybrid.selectedAudio} />{hybrid.enabled && <HybridAudio views={hybrid.views} preferences={monitoring.preferences} output={returnOutputDevice} selected={hybrid.selectedAudio} onSelected={hybrid.onAudioSelected} onFailure={hybrid.stop} />}</RoomContext.Provider>
       <StaffChatPanel chat={staffChat} visible={activeTab === "chat"} onClose={() => setActiveTab("studio")} />
       {activeTab === "multiview" && <MultiviewEditor key={`${studioId}:${roomName}`} room={room} studioId={studioId} roomName={roomName} viewAccess={viewAccess} onClose={() => setActiveTab("studio")} />}
       {activeTab === "creation-password" && <RoomCreationPasswordSettings key={`${studioId}:${roomName}`} studioId={studioId} roomName={roomName} access={creationPasswordAccess} onConfigured={creationPasswordAccess.markConfigured} />}
@@ -1820,7 +1824,7 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
           primaryAction={<button type="button" disabled={guestMediaRequests[g.identity]?.busy} aria-label={`${g.microphone ? t("Выключить микрофон гостя") : t("Включить микрофон гостя")}: ${g.name}`} aria-pressed={g.microphone} onClick={() => void changeGuestMedia(g.identity, "audio", !g.microphone)}><StudioConsoleIcon kind="mic" width={16} height={16}/><span>{g.microphone ? t("Выключить микрофон гостя") : t("Включить микрофон гостя")}</span></button>}
           quickControls={<><button type="button" disabled={guestMediaRequests[g.identity]?.busy} aria-pressed={g.camera} onClick={() => void changeGuestMedia(g.identity, "video", !g.camera)}>{g.camera ? t("Выключить камеру гостя") : t("Включить камеру гостя")}</button>{quickControls}</>}
           feedback={<>{activity?.pending && <small role="status">{t("Ожидаем подтверждение гостя…")}</small>}{activity?.error && <small role="alert">{translateWorkspaceMessage(t, activity.error)}</small>}{guestMediaRequests[g.identity]?.message && <small role={guestMediaRequests[g.identity]?.error ? "alert" : "status"}>{translateManagementMessage(guestMediaRequests[g.identity].message || "", t)}</small>}</>}
-          mediaControls={<><GuestCameraResolutionControl room={room} studioId={studioId} roomName={roomName} identity={g.identity} />{studioRole !== "moderator" && <StudioCasterImageControls room={room} studioId={studioId} roomName={roomName} identity={g.identity} />}{controls}{studioRole === "primary" && <StudioGuestRoleControls studioId={studioId} roomName={roomName} identity={g.identity} participantSid={room.remoteParticipants.get(g.identity)?.sid || ""} />}<div className="source-card-actions">{!simpleRoom && <><select aria-label={t("Комната для {name}", { name: g.name })} value={moveTargets[g.identity] || ""} onChange={event => setMoveTargets(value => ({ ...value, [g.identity]: event.target.value }))}><option value="">{t("Перевести в комнату…")}</option>{rooms.filter(name => name !== roomName).map(name => <option key={name}>{name}</option>)}</select><button disabled={!moveTargets[g.identity]} onClick={() => void moveGuest(g.identity, moveTargets[g.identity])}>{t("Перевести")}</button></>}<button onClick={() => void kick(g.identity, g.name)}>{t("Отключить гостя")}</button><button onClick={() => void refreshGuest(g.identity)}>{t("↻ Обновить")}</button></div></>}
+          mediaControls={<>{hybrid.enabled && <fieldset><legend>Медиатранспорт (эксперимент)</legend><button type="button" aria-pressed={!hybrid.views[g.identity] || hybrid.views[g.identity].state === "fallback"} onClick={()=>hybrid.stop(g.identity)}>SFU</button><button type="button" aria-pressed={hybrid.views[g.identity]?.state === "direct" || hybrid.views[g.identity]?.state === "preparing"} disabled={hybrid.views[g.identity]?.state === "preparing" || hybrid.views[g.identity]?.state === "direct"} onClick={()=>hybrid.start(g.identity)}>P2P</button><small role="status">{hybrid.views[g.identity]?.state === "direct" ? "P2P · транспорт готов" : hybrid.views[g.identity]?.state === "preparing" ? "SFU · проверка P2P" : "SFU"}{hybrid.views[g.identity]?.reason && <> · {hybrid.views[g.identity].reason}</>} · OBS/vMix/NDI: SFU</small></fieldset>}<GuestCameraResolutionControl room={room} studioId={studioId} roomName={roomName} identity={g.identity} />{studioRole !== "moderator" && <StudioCasterImageControls room={room} studioId={studioId} roomName={roomName} identity={g.identity} />}{controls}{studioRole === "primary" && <StudioGuestRoleControls studioId={studioId} roomName={roomName} identity={g.identity} participantSid={room.remoteParticipants.get(g.identity)?.sid || ""} />}<div className="source-card-actions">{!simpleRoom && <><select aria-label={t("Комната для {name}", { name: g.name })} value={moveTargets[g.identity] || ""} onChange={event => setMoveTargets(value => ({ ...value, [g.identity]: event.target.value }))}><option value="">{t("Перевести в комнату…")}</option>{rooms.filter(name => name !== roomName).map(name => <option key={name}>{name}</option>)}</select><button disabled={!moveTargets[g.identity]} onClick={() => void moveGuest(g.identity, moveTargets[g.identity])}>{t("Перевести")}</button></>}<button onClick={() => void kick(g.identity, g.name)}>{t("Отключить гостя")}</button><button onClick={() => void refreshGuest(g.identity)}>{t("↻ Обновить")}</button></div></>}
           guest={g}
           outputSnapshot={outputSnapshot}
           studioId={studioId}
@@ -1832,7 +1836,7 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
           screenShareCopied={copied === `${g.identity}:screen`}
           receiveBitrate={receiveFor(g.identity)}
           preference={monitoring.preferences[g.identity]}
-          preview={<GuestPreview room={room} identity={g.identity} name={g.name} preference={monitoring.preferences[g.identity]} onChange={patch => monitoring.change(g.identity, patch)} />}
+          preview={<GuestPreview hybridView={hybrid.views[g.identity]} hybridStop={hybrid.stop} room={room} identity={g.identity} name={g.name} preference={monitoring.preferences[g.identity]} onChange={patch => monitoring.change(g.identity, patch)} />}
           meter={<GuestAudioMeter compact={activeTab === "studio"} track={g.microphoneTrack} />}
           onCopy={() => { void navigator.clipboard.writeText(outputUrl(g.identity)).then(() => { setCopied(g.identity); setTimeout(() => setCopied(undefined), 1200); }); }}
           onCopyScreenShare={() => { void navigator.clipboard.writeText(outputUrl(g.identity, "screen")).then(() => { setCopied(`${g.identity}:screen`); setTimeout(() => setCopied(undefined), 1200); }); }}
