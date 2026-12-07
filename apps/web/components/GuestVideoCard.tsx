@@ -1,4 +1,5 @@
 "use client";
+import { DirectNdiButton } from "./DirectNdiButton";
 
 import { useI18n } from "@/components/I18nProvider";
 import { translateWorkspaceMessage } from "@/lib/i18n/workspaces";
@@ -112,7 +113,7 @@ export function GuestVideoCard({
     <div className="guest-card-meter">{meter}{compact && <button type="button" data-guest-output-shortcut="true" className={styles.copyShortcut} onClick={onCopy}
       aria-label={`${t(copied ? "Скопировано" : "Копировать URL")}: ${guest.name}`} title={`${t(copied ? "Скопировано" : "Копировать URL")}: ${guest.name}`} data-copied={copied || undefined}>
       <StudioConsoleIcon kind={copied ? "check" : "copy"} width={16} height={16}/><span className={styles.copyStatus} role="status">{copied ? t("Скопировано") : ""}</span>
-    </button>}</div>
+    </button>}{compact && <DirectNdiButton url={outputUrl} name={guest.name} className={styles.ndiShortcut}/>}</div>
     <GuestMiniStats guest={guest} outputSnapshot={outputSnapshot} />
     <div className={styles.feedback}>{feedback}</div>
     <div ref={popup} id={menuId} className={styles.advancedSurface} popover={compact ? "auto" : undefined} role={compact ? "dialog" : undefined} aria-labelledby={compact ? `${menuId}-title` : undefined} onToggle={event => {
@@ -130,6 +131,7 @@ export function GuestVideoCard({
     <div className="guest-preview-actions">
       <a className="button-link guest-output-open" href={outputUrl} target="_blank" rel="noreferrer">{t("Открыть выход")}</a>
       <button className="guest-output-copy" title={t("Индивидуальная ссылка на видео и аудио участника")} onClick={onCopy}>{copied ? t("Скопировано") : t("Копировать URL")}</button>
+      {!compact && <DirectNdiButton url={outputUrl} name={guest.name} className={styles.ndiShortcut}/>}
       <ParticipantRenameButton studioId={studioId} roomName={roomName} identity={guest.identity} name={guest.name} />
     </div>
     <div className="source-card-monitor">

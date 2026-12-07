@@ -31,7 +31,7 @@ if (role === 'client') contextBridge.exposeInMainWorld('castlinkDesktop', {
     onIntent:listener=>subscribe('castlink:remote-control-intent',listener),
   },
   slides:{version:4,stopSettled:value=>ipcRenderer.invoke('castlink:slides-stop-settled',value),update:value=>ipcRenderer.invoke('castlink:slides-update',value),show:value=>ipcRenderer.invoke('castlink:slides-show',value),hide:id=>ipcRenderer.invoke('castlink:slides-hide',id),onAction:listener=>subscribe('castlink:slides-action',listener)},
-  ...(process.argv.includes('--castlink-vmix=1')&&{vmixOutputs:{version:1,open:slots=>ipcRenderer.invoke('castlink:vmix-open',slots)}}),
+  ...(process.argv.includes('--castlink-vmix=1')&&{vmixOutputs:{version:1,open:slots=>ipcRenderer.invoke('castlink:vmix-open',slots)},ndiDirect:{version:1,status:()=>ipcRenderer.invoke('castlink:ndi-direct-status'),toggle:value=>ipcRenderer.invoke('castlink:ndi-direct-toggle',value),onStatus:listener=>subscribe('castlink:ndi-direct-status',listener)}}),
   powerPoint:{version:4,prepare:value=>presentationInvoke('prepare',value),start:value=>presentationInvoke('start',value),step:value=>presentationInvoke('step',value),connect:()=>presentationInvoke('connect'),connectShared:value=>presentationInvoke('connectShared',value),status:id=>presentationInvoke('status',id),goTo:value=>presentationInvoke('goTo',value),disconnect:id=>presentationInvoke('disconnect',id)},
   screenShare: {
     beginCapture:()=>ipcRenderer.invoke('castlink:audio-begin'),
