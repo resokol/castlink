@@ -2,9 +2,11 @@
 
 const { randomUUID } = require('node:crypto');
 const { selectSlotPublications } = require('./vmix-slot-tracks.cjs');
+const { selectDirectPublications, createDirectSnapshotReader } = require('./vmix-direct-source.cjs');
 
 function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {}, requestSnapshot, fetcher = fetch }) {
   const abort = new AbortController();
+  const directReader = link.direct && createDirectSnapshotReader(link, fetcher, abort.signal);
   const url = link.apiUrl && new URL(link.apiUrl);
   url?.searchParams.set('client', randomUUID());
   const subscribed = new Set();
@@ -43,9 +45,9 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
 
   function reconcile() {
     const available = source?.isConnected && !reconnecting && !abort.signal.aborted;
-    const tracks = available ? selectSlotPublications(snapshot, source.remoteParticipants, sources, link.studioId) : {};
-    const participant = available && snapshot?.target && source.remoteParticipants.get(snapshot.target.identity);
-    publishAssignment(participant?.sid === snapshot?.target?.participantSid && participant?.name ? participant.name : null);
+    const tracks = available ? (link.direct ? selectDirectPublications(link, snapshot, source.remoteParticipants, sources) : selectSlotPublications(snapshot, source.remoteParticipants, sources, link.studioId)) : {};
+    const participant = available && snapshot && source.remoteParticipants.get(link.direct ? link.identity : snapshot.target?.identity);
+    publishAssignment(participant && (link.direct || participant.sid === snapshot?.target?.participantSid) ? participant.name || null : null);
     rotation = 0;
     if (tracks.video && link.source === 'camera') {
       try {
@@ -88,7 +90,7 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
         finally { if (readers.get(kind) === binding) detach(kind); }
       })();
     }
-    if (!readers.size) publishState(snapshot?.phase === 'assigned' ? 'connecting' : 'waiting');
+    if (!readers.size) publishState(link.direct ? (participant ? 'connecting' : 'waiting') : (snapshot?.phase === 'assigned' ? 'connecting' : 'waiting'));
   }
 
   const clear = () => {
@@ -117,7 +119,7 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
   async function refreshOnce() {
     if (abort.signal.aborted || revoked) return;
     try {
-      const { snapshot: next, token, room } = await (requestSnapshot || fetchSnapshot)();
+      const { snapshot: next, token, room } = await (requestSnapshot || directReader || fetchSnapshot)();
       if (abort.signal.aborted) return;
       if (typeof token !== 'string' || !room || !Number.isSafeInteger(next?.revision) || next.source !== link.source) throw new Error('VMIX_SLOT_RESPONSE');
       if (roomName !== room) {
@@ -138,7 +140,8 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
         await source.connect(link.livekitUrl, token, { autoSubscribe: false, dynacast: false });
       }
       reconcile();
-    } catch {
+    } catch (error) {
+      if (error?.revoked) revoked = true;
       snapshot = undefined;
       if (!abort.signal.aborted) {
         reconcile();

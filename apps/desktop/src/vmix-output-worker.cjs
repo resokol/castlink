@@ -1,6 +1,7 @@
 'use strict';
 
 const { startVmixSlot } = require('./vmix-output-runtime.cjs');
+const { parseDirectLink } = require('./vmix-direct-source.cjs');
 const { parseSlotLink } = require('./vmix-slot-tracks.cjs');
 const { net } = require('electron');
 
@@ -24,7 +25,7 @@ port.on('message', event => {
       await Promise.all([checkSrtEncoder(options.executable), options.config.mode === 'rendezvous' && checkSrtRelay(options.relayExecutable)]);
     }
     return startVmixSlot({
-      ...options, link: parseSlotLink(options.link, options.origin),
+      ...options, link: options.direct ? parseDirectLink(options.link, options.origin) : parseSlotLink(options.link, options.origin),
       onState: state => port.postMessage({ state }),
       onAssignment: assignment => port.postMessage({ assignment }),
       fetcher: (url, init) => net.fetch(url, init),

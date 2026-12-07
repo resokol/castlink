@@ -195,3 +195,7 @@
 :global(html .graphite-workspace.studio-page.studio-console.studio-app-shell) .advancedSurface[popover] .hardwareDetails > summary { display: none; }
 
 :global(html .graphite-workspace.studio-page.studio-console.studio-app-shell) .advancedSurface[popover] :global(.source-card-actions) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
+
+.ndiShortcut { min-width: 38px; padding: 3px 6px; font-size: 11px; flex-shrink: 0; }
+.ndiShortcut[data-ndi-state="source"] { color: #8cddac; border-color: #549a73; }
+.ndiShortcut[data-ndi-state="error"], .ndiShortcut[data-ndi-state="runtime-missing"] { color: #f0aa7a; }
