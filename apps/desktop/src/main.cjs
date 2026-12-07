@@ -31,7 +31,7 @@ if(remoteHelperMode||presentationHelperMode||!managedRelease){
 }
 let launcher, client, picker, finishPicker, pendingSources = [], permissionPolicy, captureDispose, stopController, slideController, setupController, powerPointController;
 let settings = { serverOrigin: 'https://castlink.ru', reserveOrigins: [], locale: 'ru' }, quitting = false;
-let vmixController, waitingForVmixOnExit = false;
+let vmixController, directNdiController, waitingForVmixOnExit = false;
 let pickerGeneration = 0, applicationMenu, audioRequested=false, processAudio, pendingDisplay, updateController;
 let selectedDisplay, sharedDisplay,remoteControlController;
 const {randomUUID}=require('node:crypto');
@@ -99,7 +99,7 @@ function configureMenu() {
   const crashItems = process.platform === 'win32'
     ? [require('./crash-reports.cjs').menuItem({ app, dialog, shell, locale: settings.locale })]
     : [];
-  applicationMenu=Menu.buildFromTemplate([...vmixItems,...updateItems,...crashItems,{label:t.change,click:async()=>{if(await confirmExit()){await vmixController?.reset();showLauncher();captureDispose?.();stopController?.dispose();slideController?.dispose();client?.destroy();client=undefined;permissionPolicy?.reset();trustedOrigins.clear();configureMenu();}}},{type:'separator'},{label:t.exit,click:()=>app.quit()}]);
+  applicationMenu=Menu.buildFromTemplate([...vmixItems,...updateItems,...crashItems,{label:t.change,click:async()=>{if(await confirmExit()){await Promise.all([vmixController?.reset(), directNdiController?.reset()]);showLauncher();captureDispose?.();stopController?.dispose();slideController?.dispose();client?.destroy();client=undefined;permissionPolicy?.reset();trustedOrigins.clear();configureMenu();}}},{type:'separator'},{label:t.exit,click:()=>app.quit()}]);
 }
 function createUpdates() {
   const updates=require('./updates.cjs');
@@ -193,17 +193,19 @@ async function connect(value) {
   const vmixPanel=vmixAvailable()?require('./vmix-output-panel.cjs').createVmixOutputPanel({client:own,ipcMain,BrowserWindow,utilityProcess,dialog,
     preferences,isLocal,protectLocal,ui,trustedOrigins,resourcesPath:resourcesRoot(),profile:path.join(app.getPath('userData'),'vmix-outputs.json'),getLocale:()=>settings.locale}):undefined;
   vmixController=vmixPanel;
+  const directNdi=vmixAvailable()?require('./vmix-direct-controller.cjs').createDirectNdiController({client:own,ipcMain,utilityProcess,trustedOrigins}):undefined;
+  directNdiController=directNdi;
   own.webContents.setWindowOpenHandler(({url})=>{try{const parsed=new URL(url);if(['https:','http:','mailto:'].includes(parsed.protocol))shell.openExternal(url).catch(()=>{});else if(isRemoteLaunch(url)){require('./remote-pc-protocol.cjs').parseRemoteLaunch(url);shell.openExternal(url).catch(()=>{});}else if(presenterBuild&&isPresenterLaunch(url)){require('./presenter-protocol.cjs').parsePresenterLaunch(url);shell.openExternal(url).catch(()=>{});}}catch{}return {action:'deny'};});
   own.webContents.on('will-navigate',(event,url)=>{if(!canNavigate(url,trustedOrigins)){event.preventDefault();dialog.showMessageBox(own,{type:'warning',message:labels().error,detail:'Untrusted server origin'});}});
   own.webContents.on('will-redirect',(event,url)=>{if(!canNavigate(url,trustedOrigins))event.preventDefault();});
   own.webContents.on('will-attach-webview',event=>event.preventDefault());
   own.webContents.on('did-start-navigation',(_event,url,inPlace,isMainFrame)=>{if(isMainFrame&&!inPlace){dismissPicker();void remoteControlController?.releaseCapture();pendingDisplay=selectedDisplay=sharedDisplay=undefined;captureDispose?.reset();stopProcessAudio();createPowerPointController();const origin=new URL(url).origin;permissionPolicy.reset({keepGrants:origin===navigationOrigin});navigationOrigin=origin;stopController?.reset();slideController?.reset();}});
   own.webContents.on('render-process-gone',()=>{dismissPicker();void remoteControlController?.releaseCapture();pendingDisplay=selectedDisplay=sharedDisplay=undefined;stopProcessAudio();powerPointController?.dispose();stopController?.reset();slideController?.reset();});
-  own.webContents.on('did-start-navigation',(_event,_url,inPlace,isMainFrame)=>{if(isMainFrame&&!inPlace)void vmixPanel?.reset();});
-  own.webContents.on('render-process-gone',()=>{void vmixPanel?.reset();});
-  own.once('closed',()=>{void vmixPanel?.dispose().finally(()=>{if(vmixController===vmixPanel)vmixController=undefined;});});
+  own.webContents.on('did-start-navigation',(_event,_url,inPlace,isMainFrame)=>{if(isMainFrame&&!inPlace){void vmixPanel?.reset();directNdi?.reset();}});
+  own.webContents.on('render-process-gone',()=>{void vmixPanel?.reset();directNdi?.reset();});
+  own.once('closed',()=>{void directNdi?.dispose().finally(()=>{if(directNdiController===directNdi)directNdiController=undefined;});void vmixPanel?.dispose().finally(()=>{if(vmixController===vmixPanel)vmixController=undefined;});});
   let confirming=false;
-  own.on('close',event=>{if(quitting)return;event.preventDefault();if(confirming)return;confirming=true;confirmExit().then(async allowed=>{if(allowed){quitting=true;await vmixPanel?.reset();own.destroy();app.quit();}}).finally(()=>confirming=false);});
+  own.on('close',event=>{if(quitting)return;event.preventDefault();if(confirming)return;confirming=true;confirmExit().then(async allowed=>{if(allowed){quitting=true;await Promise.all([vmixPanel?.reset(),directNdi?.reset()]);own.destroy();app.quit();}}).finally(()=>confirming=false);});
   own.on('closed',()=>{dismissPicker();void remoteControlController?.releaseCapture();pendingDisplay=selectedDisplay=sharedDisplay=undefined;stopProcessAudio();powerPointController?.dispose();remoteControlController?.dispose();remoteControlController=undefined;captureDispose?.();stopController?.dispose();slideController?.dispose();permissionPolicy?.reset();if(client===own)client=undefined;});
   configureMenu();
   try {
@@ -230,7 +232,7 @@ function receiveInvitation(input) {
     if(client&&!client.isDestroyed()){
       focusApplication();
       if(!await confirmExit())return;
-      await vmixController?.reset();
+      await Promise.all([vmixController?.reset(), directNdiController?.reset()]);
       showLauncher();
       client.destroy();
     }
@@ -288,9 +290,9 @@ else {
   });
   app.on('before-quit',event=>{
     if(client&&!client.isDestroyed()&&!quitting){event.preventDefault();client.close();return;}
-    if(vmixController?.isRunning()){
+    if(vmixController?.isRunning()||directNdiController?.isRunning()){
       event.preventDefault();
-      if(!waitingForVmixOnExit){waitingForVmixOnExit=true;void vmixController.reset().finally(()=>app.quit());}
+      if(!waitingForVmixOnExit){waitingForVmixOnExit=true;void Promise.all([vmixController?.reset(),directNdiController?.reset()]).finally(()=>app.quit());}
     }
   });
   app.on('window-all-closed',()=>app.quit());
