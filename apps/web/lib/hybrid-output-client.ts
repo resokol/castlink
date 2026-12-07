@@ -1,6 +1,6 @@
 "use client";
 import { Room, Track } from "livekit-client";
-import { HybridMediaPeer,type DirectMediaTracks,type DirectMediaKind } from "./hybrid-media-peer";
+import { HybridMediaPeer,type DirectMediaTracks,type DirectMediaKind,type DirectMediaReason,type DirectMediaStatus } from "./hybrid-media-peer";
 import { sessionHttpBearer } from "./session-http-bearer";
 import { guestVideoBitrate } from "./video-quality";
 import { hybridExperimentEnabled } from "./hybrid-feature";
@@ -29,15 +29,15 @@ function publicationTracks(room:Room):DirectMediaTracks{
   }
   return tracks;
 }
-export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"guest"|"output",guestIdentity:()=>string,authorized:()=>boolean,onStream?:(stream?:MediaStream)=>void){
+export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"guest"|"output"|"studio",guestIdentity:()=>string,authorized:()=>boolean,onStream?:(stream?:MediaStream)=>void,onMonitor?:(identity:string,state:DirectMediaStatus,stream?:MediaStream,reason?:DirectMediaReason)=>void){
   if(!hybridExperimentEnabled(location.hostname))return()=>{};
   const abort=new AbortController(),peers=new Map<string,{peer:HybridMediaPeer;accepted:boolean;tracks:DirectMediaTracks;sourceSid:string;outputSid:string}>(),seen=new Set<string>();
   let timer:ReturnType<typeof setTimeout>|undefined,lastConfirmed=0;
   const request=(body:Record<string,unknown>)=>hybridOutputRequest(room,scope,guestIdentity(),body,abort.signal);
-  const close=(id:string)=>{const s=peers.get(id);if(!s)return;peers.delete(id);s.peer.close();if(role==="output")onStream?.();};
+  const close=(id:string,reason?:DirectMediaReason)=>{const s=peers.get(id);if(!s)return;peers.delete(id);s.peer.close();if(role==="output")onStream?.();if(role==="studio")onMonitor?.(guestIdentity(),"fallback",undefined,reason);if(role==="guest"&&s.outputSid===room.remoteParticipants.get("studio-panel-main")?.sid)onMonitor?.("studio-panel-main","fallback",undefined,reason);};
   const clear=()=>{for(const id of peers.keys())close(id);};
   const allowed=()=>!abort.signal.aborted&&authorized()&&room.state==="connected";
-  const expected=():DirectMediaKind[]=>role==="guest"?[]:kinds.filter(kind=>{const p=room.remoteParticipants.get(guestIdentity())?.getTrackPublication(sources[kind]);return !!p&&!p.isMuted;});
+
   async function poll(){
     try{
       if(!allowed()||!guestIdentity()){clear();return;}
@@ -48,21 +48,24 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
       for(const session of sessions){
         const current=peers.get(session.id);
         if(current){
-          if(role==="guest"&&!current.accepted&&session.answer){current.accepted=true;void current.peer.accept({type:"answer",sdp:session.answer}).catch(()=>close(session.id));}
+          if(role==="guest"&&!current.accepted&&session.answer){current.accepted=true;void current.peer.accept({type:"answer",sdp:session.answer}).catch(()=>close(session.id,"negotiation"));}
           continue;
         }
-        if(seen.has(session.id)||seen.size>=4096||role==="output"&&!session.offer)continue;
+        if(seen.has(session.id)||seen.size>=4096||role!=="guest"&&!session.offer)continue;
         seen.add(session.id);
-        const tracks=role==="guest"?publicationTracks(room):{};
+        const tracks=role==="output"?{}:publicationTracks(room);
         const localSid=room.localParticipant.sid;
         const remoteIdentity=role==="guest"?session.outputIdentity:guestIdentity();
         const remoteSid=role==="guest"?session.outputSid:session.guestSid;
-        const sourceSignature=()=>JSON.stringify(expected().map(kind=>[kind,room.remoteParticipants.get(guestIdentity())?.getTrackPublication(sources[kind])?.trackSid]));
+        const monitor=role==="studio"||role==="guest"&&remoteIdentity==="studio-panel-main";
+        const expected=():DirectMediaKind[]=>role==="guest"&&!monitor?[]:kinds.filter(kind=>{const p=room.remoteParticipants.get(remoteIdentity)?.getTrackPublication(sources[kind]);return !!p&&!p.isMuted;});
+        const sourceSignature=()=>JSON.stringify(expected().map(kind=>[kind,room.remoteParticipants.get(remoteIdentity)?.getTrackPublication(sources[kind])?.trackSid]));
         const signature=sourceSignature();
-        const peer=new HybridMediaPeer({configuration:config,expected,...(role==="guest"?{videoMaxBitrate:guestVideoBitrate(room.localParticipant.metadata)*1000}:{}),allowed:()=>allowed()&&Date.now()-lastConfirmed<6000&&room.localParticipant.sid===localSid&&room.remoteParticipants.get(remoteIdentity)?.sid===remoteSid&&sourceSignature()===signature&&kinds.every(kind=>role==="output"||publicationTracks(room)[kind]===tracks[kind]),onStatus:(state)=>{if(state==="direct"&&role==="output")onStream?.(peer.stream);if(state==="fallback")close(session.id);}});
+        const peer=new HybridMediaPeer({configuration:config,expected,...(role==="guest"?{videoMaxBitrate:guestVideoBitrate(room.localParticipant.metadata)*1000}:{}),allowed:()=>allowed()&&Date.now()-lastConfirmed<6000&&room.localParticipant.sid===localSid&&room.remoteParticipants.get(remoteIdentity)?.sid===remoteSid&&sourceSignature()===signature&&kinds.every(kind=>role==="output"||publicationTracks(room)[kind]===tracks[kind]),onStatus:(state,reason)=>{if(state==="direct"){if(role==="output")onStream?.(peer.stream);if(monitor)onMonitor?.(remoteIdentity,"direct",peer.stream);}if(state==="fallback")close(session.id,reason);}});
         peers.set(session.id,{peer,accepted:false,tracks,sourceSid:session.guestSid,outputSid:session.outputSid});
-        const negotiation=role==="guest"?peer.offer(tracks):peer.answer({type:"offer",sdp:session.offer},{});
-        void negotiation.then(desc=>{if(peers.has(session.id))return request({action:"signal",id:session.id,kind:role==="guest"?"offer":"answer",sdp:desc.sdp});}).catch(()=>close(session.id));
+        if(monitor)onMonitor?.(remoteIdentity,"preparing");
+        const negotiation=role==="guest"?peer.offer(tracks):peer.answer({type:"offer",sdp:session.offer},tracks);
+        void negotiation.then(desc=>{if(peers.has(session.id))return request({action:"signal",id:session.id,kind:role==="guest"?"offer":"answer",sdp:desc.sdp});}).catch(()=>close(session.id,"negotiation"));
       }
     }catch{clear();}
     finally{if(!abort.signal.aborted)timer=setTimeout(()=>void poll(),1000);}

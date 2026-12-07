@@ -29,12 +29,12 @@ export async function POST(request:NextRequest){
     if(lease.primaryClientId!==meta(studio).clientId||lease.leaseUntil<=Date.now())return response({sessions:[]});
     // The current signed participant and active studio lease are the authority.
     // remotePcPrincipal validates primary lease for every mode update.
-    const outs=live.filter(p=>meta(p).role==="output"&&meta(p).outputTarget===guest&&p.permission?.canSubscribe).map(p=>({identity:p.identity,sid:p.sid}));
+    const outs=[{identity:studio.identity,sid:studio.sid},...live.filter(p=>meta(p).role==="output"&&meta(p).outputTarget===guest&&p.permission?.canSubscribe).map(p=>({identity:p.identity,sid:p.sid}))];
     if(body.action==="mode"&&actor.role==="studio"&&typeof body.enabled==="boolean"&&Number.isSafeInteger(body.revision)&&body.revision>0){
       hybridOutputState.setMode(actor,guest,target.sid,body.enabled,body.revision);return response({ok:true});
     }
-    if(body.action==="poll"&&actor.role!=="studio")return response({sessions:hybridOutputState.poll(actor,guest,target.sid,studio.sid,outs)});
-    if(body.action==="signal"&&actor.role!=="studio"&&typeof body.id==="string"&&["offer","answer"].includes(body.kind)){
+    if(body.action==="poll")return response({sessions:hybridOutputState.poll(actor,guest,target.sid,studio.sid,outs)});
+    if(body.action==="signal"&&typeof body.id==="string"&&["offer","answer"].includes(body.kind)){
       hybridOutputState.signal(actor,guest,target.sid,studio.sid,body.id,body.kind,body.sdp);return response({ok:true});
     }
     return response({},403);

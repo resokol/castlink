@@ -27,3 +27,17 @@ state.setMode(studio,guest,guestSid,true,4,300);
 assert.notEqual(poll(output,301)[0].id,s.id);
 assert.deepEqual(poll(output,15301),[],'expired mode fails closed');
 console.log('PASS: default SFU, scoped independent browser output negotiations, stale command rejection, disable and lease expiry');
+
+const monitor=new HybridOutputState();
+monitor.setMode(studio,guest,guestSid,true,1,100);
+const all=[{identity:studio.identity,sid:studio.sid},...outs];
+const m=monitor.poll(caster,guest,guestSid,studioSid,all,100);
+assert.equal(m.length,3);
+const studioSession=monitor.poll(studio,guest,guestSid,studioSid,all,101);
+assert.equal(studioSession.length,1);assert.equal(studioSession[0].id,m[0].id);
+monitor.signal(caster,guest,guestSid,studioSid,m[0].id,'offer','v=0',102);
+assert.throws(()=>monitor.signal(output,guest,guestSid,studioSid,m[0].id,'answer','v=0',103),/Forbidden/);
+monitor.signal(studio,guest,guestSid,studioSid,m[0].id,'answer','v=0',103);
+assert.equal(monitor.poll(caster,guest,guestSid,studioSid,all,104)[0].answer,'v=0');
+assert.throws(()=>monitor.poll({...studio,sid:'PA_old'},guest,guestSid,studioSid,all,104),/Forbidden/);
+console.log('PASS: primary monitoring HTTPS negotiation is independent of browser outputs and fenced by studio SID');

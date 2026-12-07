@@ -21,10 +21,10 @@ export class HybridOutputState {
   }
   poll(actor:OutputActor,guest:string,guestSid:string,studioSid:string,outputs:readonly {identity:string;sid:string}[],now=Date.now()){
     this.prune(now);
-    if(actor.role==="studio"||actor.role==="guest"&&(actor.identity!==guest||actor.sid!==guestSid)||actor.role==="output"&&actor.target!==guest)throw Error("Forbidden");
+    if(actor.role==="studio"&&actor.sid!==studioSid||actor.role==="guest"&&(actor.identity!==guest||actor.sid!==guestSid)||actor.role==="output"&&actor.target!==guest)throw Error("Forbidden");
     const mode=this.modes.get(this.key(actor.scope,guest));
     if(!mode?.enabled||mode.guestSid!==guestSid||mode.studioSid!==studioSid)return [];
-    const targets=actor.role==="output"?outputs.filter(o=>o.sid===actor.sid&&o.identity===actor.identity):outputs;
+    const targets=actor.role==="output"||actor.role==="studio"?outputs.filter(o=>o.sid===actor.sid&&o.identity===actor.identity):outputs;
     const result:Session[]=[];
     for(const out of targets.slice(0,16)){
       const k=this.sessionKey(actor.scope,guest,out.sid);let s=this.sessions.get(k);
@@ -46,7 +46,7 @@ export class HybridOutputState {
       if(actor.role!=="guest"||actor.identity!==guest||actor.sid!==guestSid||s.offer!==undefined)throw Error("Forbidden");
       s.offer=sdp;
     }else{
-      if(actor.role!=="output"||actor.target!==guest||actor.sid!==s.outputSid||actor.identity!==s.outputIdentity||!s.offer||s.answer!==undefined)throw Error("Forbidden");
+      if((actor.role!=="output"||actor.target!==guest)&&!(actor.role==="studio"&&actor.sid===studioSid&&s.outputIdentity==="studio-panel-main")||actor.sid!==s.outputSid||actor.identity!==s.outputIdentity||!s.offer||s.answer!==undefined)throw Error("Forbidden");
       s.answer=sdp;
     }
   }

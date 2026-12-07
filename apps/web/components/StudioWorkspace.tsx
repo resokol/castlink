@@ -453,7 +453,7 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
   const studioRoleRef = useRef(studioRole);
   studioRoleRef.current = studioRole;
   const transferLeavingRef = useRef(false);
-  const hybrid = useHybridMedia(room, studioRole === "primary" && !studioOnly);
+  const hybrid = useHybridMedia(room, studioRole === "primary" && !studioOnly,{studioId,roomName,token:sessionToken,role:"studio"});
   const outputModeRef = useRef(new Set<string>());
   const outputModeRevision = useRef(Date.now());
   useEffect(()=>{

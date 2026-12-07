@@ -1,45 +1,55 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Room } from "livekit-client";
-import { createHybridMediaRoom } from "./hybrid-media-room";
+import { startHybridOutputClient } from "./hybrid-output-client";
 import type { DirectMediaReason, DirectMediaStatus } from "./hybrid-media-peer";
-
-export type HybridView = { state: DirectMediaStatus; stream?: MediaStream; reason?: DirectMediaReason };
-export const emptyHybridViews: Record<string, HybridView> = {};
 import { hybridExperimentEnabled } from "./hybrid-feature";
 export { hybridExperimentEnabled } from "./hybrid-feature";
-export function useHybridMedia(room: Room, authorized: boolean) {
+export type HybridView = { state: DirectMediaStatus; stream?: MediaStream; reason?: DirectMediaReason };
+export const emptyHybridViews: Record<string, HybridView> = {};
+type Scope={studioId:string;roomName:string;token?:string;role:"studio"|"guest";identity?:string};
+export function useHybridMedia(room: Room, authorized: boolean, scope:Scope) {
   const [enabled, setEnabled] = useState(false);
   const [views, setViews] = useState<Record<string, HybridView>>(emptyHybridViews);
   const [audioReady, setAudioReady] = useState<Record<string,boolean>>({});
   const onAudioSelected = useCallback((identity:string,ready:boolean) => setAudioReady(previous => previous[identity] === ready ? previous : {...previous,[identity]:ready}), []);
-  const controller = useRef<ReturnType<typeof createHybridMediaRoom> | null>(null);
-  const authority = useRef(authorized); authority.current = authorized;
-  useEffect(() => { setEnabled(hybridExperimentEnabled(window.location.hostname)); }, []);
-  useEffect(() => {
-    if (!enabled || !authorized) { setViews(emptyHybridViews); return; }
-    let alive = true;
-    const instance = createHybridMediaRoom(room, {
-      configuration: { bundlePolicy: "max-bundle", iceServers: [{urls: "stun:turn.node2.castlink.ru:3478"}] },
-      authorized: () => alive && authority.current,
-      allowSource: () => alive && authority.current,
-      onState: (identity, state, stream, reason) => {
-        if (alive) {
-          if (state !== "direct") setAudioReady(previous => ({...previous,[identity]:false}));
-          setViews(previous => ({...previous, [identity]: {state, stream, reason}}));
-        }
-      },
-    });
-    controller.current = instance;
-    return () => { alive = false; controller.current = null; instance.close(); setViews(emptyHybridViews); setAudioReady({}); };
-  }, [room, enabled, authorized]);
-  const start = useCallback((identity: string) => {
-    void controller.current?.start(identity).catch(() => setViews(previous => ({...previous, [identity]: {state:"fallback", reason:"negotiation"}})));
-  }, []);
-  const stop = useCallback((identity: string) => { controller.current?.stop(identity); }, []);
-  const activeViews = enabled && authorized ? views : emptyHybridViews;
-  const selectedAudio = Object.fromEntries(Object.entries(audioReady).filter(([identity,ready])=>ready && activeViews[identity]?.state === "direct"));
-  return { enabled: enabled && authorized, views: activeViews, selectedAudio, onAudioSelected, start, stop };
+  const authority=useRef(authorized);authority.current=authorized;
+  const latest=useRef(scope);latest.current=scope;
+  const guestController=useRef<(()=>void)|undefined>(undefined);
+  const controllers=useRef(new Map<string,{stop:()=>void;timer?:ReturnType<typeof setTimeout>}>());
+  const update=useCallback((identity:string,state:DirectMediaStatus,stream?:MediaStream,reason?:DirectMediaReason)=>{
+    if(state!=="direct")setAudioReady(previous=>({...previous,[identity]:false}));
+    setViews(previous=>({...previous,[identity]:{state,stream,reason}}));
+    const active=controllers.current.get(identity);
+    if(active&&(state==="direct"||state==="fallback"))clearTimeout(active.timer);
+    if(active&&state==="fallback"){controllers.current.delete(identity);active.stop();}
+  },[]);
+  useEffect(()=>{setEnabled(hybridExperimentEnabled(window.location.hostname));},[]);
+  useEffect(()=>{
+    if(!enabled||!authorized||!scope.token){setViews(emptyHybridViews);return;}
+    let alive=true;
+    const current=()=>alive&&authority.current;
+    const serverScope={studioId:scope.studioId,room:scope.roomName,token:()=>latest.current.token};
+    const guestStop=scope.role==="guest"&&scope.identity?startHybridOutputClient(room,serverScope,"guest",()=>latest.current.identity||"",current,undefined,(...args)=>{if(current())update(...args);}):undefined;
+    guestController.current=guestStop;
+    return()=>{alive=false;guestController.current=undefined;guestStop?.();for(const entry of controllers.current.values()){clearTimeout(entry.timer);entry.stop();}controllers.current.clear();setViews(emptyHybridViews);setAudioReady({});};
+  },[room,enabled,authorized,scope.studioId,scope.roomName,scope.role,scope.identity,!!scope.token,update]);
+  const start=useCallback((identity:string)=>{
+    if(!enabled||!authority.current||latest.current.role!=="studio"||!latest.current.token||controllers.current.has(identity))return;
+    update(identity,"preparing");
+    const serverScope={studioId:latest.current.studioId,room:latest.current.roomName,token:()=>latest.current.token};
+    const stop=startHybridOutputClient(room,serverScope,"studio",()=>identity,()=>authority.current,undefined,update);
+    const timer=setTimeout(()=>update(identity,"fallback",undefined,"answer-timeout"),30000);
+    controllers.current.set(identity,{stop,timer});
+  },[room,enabled,update]);
+  const stop=useCallback((identity:string)=>{
+    if(latest.current.role==="guest"){const guestStop=guestController.current;guestController.current=undefined;guestStop?.();}
+    const entry=controllers.current.get(identity);controllers.current.delete(identity);if(entry){clearTimeout(entry.timer);entry.stop();}
+    update(identity,"fallback");
+  },[update]);
+  const activeViews=enabled&&authorized?views:emptyHybridViews;
+  const selectedAudio=Object.fromEntries(Object.entries(audioReady).filter(([identity,ready])=>ready&&activeViews[identity]?.state==="direct"));
+  return {enabled:enabled&&authorized,views:activeViews,selectedAudio,onAudioSelected,start,stop};
 }
 
 export function hybridFailureMessage(reason?:DirectMediaReason):string {
