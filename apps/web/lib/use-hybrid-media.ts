@@ -41,3 +41,19 @@ export function useHybridMedia(room: Room, authorized: boolean) {
   const selectedAudio = Object.fromEntries(Object.entries(audioReady).filter(([identity,ready])=>ready && activeViews[identity]?.state === "direct"));
   return { enabled: enabled && authorized, views: activeViews, selectedAudio, onAudioSelected, start, stop };
 }
+
+export function hybridFailureMessage(reason?:DirectMediaReason):string {
+  switch(reason){
+    case "gather-timeout": return "ICE: не завершён сбор кандидатов";
+    case "answer-timeout": return "Сигналинг: нет ответа второго участника";
+    case "connect-timeout": return "ICE/DTLS: прямой маршрут не установился";
+    case "media-timeout": return "Соединение есть, нет подтверждённого декодирования";
+    case "ice": return "ICE: соединение потеряно";
+    case "relay": return "Прямой маршрут недоступен (TURN)";
+    case "stalled": return "Остановилось декодирование";
+    case "permission": return "Источник или права изменились";
+    case "negotiation": return "Не удалось согласовать соединение";
+    case "timeout": return "Истекло время подготовки";
+    default: return "";
+  }
+}

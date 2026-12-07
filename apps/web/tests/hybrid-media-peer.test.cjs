@@ -88,6 +88,18 @@ test('ICE gather timeout cancels the pending offer and closes once',async()=>{
   pc.iceGatheringState='gathering';
   try{
     await assert.rejects(peer.offer({video:track('video')}),/Direct ICE ended/);
-    assert.deepEqual(states.at(-1),['fallback','timeout']);assert.equal(pc.closes,1);
+    assert.deepEqual(states.at(-1),['fallback','gather-timeout']);assert.equal(pc.closes,1);
   }finally{peer.close();}
+});
+
+test('missing answer is distinguished from a connected stream without decoded media',async()=>{
+  const first=setup({timeoutMs:100}),second=setup({timeoutMs:140});
+  try{
+    await first.peer.offer({});await second.peer.offer({});await second.peer.accept({type:'answer',sdp:'test-answer'});
+    second.pc.connectionState='connected';
+    await until(()=>first.states.at(-1)?.[0]==='fallback');
+    assert.deepEqual(first.states.at(-1),['fallback','answer-timeout']);
+    await until(()=>second.states.at(-1)?.[0]==='fallback');
+    assert.deepEqual(second.states.at(-1),['fallback','media-timeout']);
+  }finally{first.peer.close();second.peer.close();}
 });

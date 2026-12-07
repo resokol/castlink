@@ -7,7 +7,7 @@
 export type DirectMediaKind = "audio" | "video";
 export type DirectMediaTracks = Partial<Record<DirectMediaKind, MediaStreamTrack>>;
 export type DirectMediaStatus = "preparing" | "direct" | "fallback" | "closed";
-export type DirectMediaReason = "timeout" | "ice" | "relay" | "stalled" | "negotiation" | "permission";
+export type DirectMediaReason = "timeout" | "gather-timeout" | "answer-timeout" | "connect-timeout" | "media-timeout" | "ice" | "relay" | "stalled" | "negotiation" | "permission";
 export type DirectMediaOptions = {
   configuration: RTCConfiguration;
   /** Expected active incoming kinds; intentional off is not a failure. */
@@ -58,6 +58,7 @@ export class HybridMediaPeer {
   private previousExpected = "";
   private stalled = 0;
   private readySamples = 0;
+  private phase: "negotiation" | "gather" | "answer" | "connect" | "media" = "negotiation";
   private queue: Promise<unknown> = Promise.resolve();
   private pendingIce = new Set<() => void>();
   private options: DirectMediaOptions;
@@ -75,7 +76,10 @@ export class HybridMediaPeer {
       if (this.terminal()) return;
       if (this.connection.connectionState === "failed" || this.connection.connectionState === "closed") this.fail("ice");
     });
-    this.deadline = setTimeout(() => this.fail("timeout"), options.timeoutMs ?? 12000);
+    this.deadline = setTimeout(() => {
+      const reason = this.phase === "gather" ? "gather-timeout" : this.phase === "answer" ? "answer-timeout" : this.phase === "connect" ? "connect-timeout" : this.phase === "media" ? "media-timeout" : "timeout";
+      this.fail(reason);
+    }, options.timeoutMs ?? 25000);
     this.schedule();
     options.onStatus("preparing");
   }
@@ -121,7 +125,9 @@ export class HybridMediaPeer {
       for (const kind of kinds) this.senders.set(kind, this.connection.addTransceiver(kind, { direction: "sendrecv" }).sender);
       await this.replace(tracks);
       await this.connection.setLocalDescription(await this.connection.createOffer());
-      return this.gathered();
+      const description = await this.gathered();
+      this.phase = "answer";
+      return description;
     });
   }
   answer(offer: RTCSessionDescriptionInit, tracks: DirectMediaTracks): Promise<RTCSessionDescriptionInit> {
@@ -137,18 +143,22 @@ export class HybridMediaPeer {
       }
       await this.replace(tracks);
       await this.connection.setLocalDescription(await this.connection.createAnswer());
-      return this.gathered();
+      const description = await this.gathered();
+      this.phase = "connect";
+      return description;
     });
   }
   accept(answer: RTCSessionDescriptionInit): Promise<void> {
     return this.exclusive(async () => {
       if (answer.type !== "answer" || this.connection.signalingState !== "have-local-offer") throw Error("Invalid direct answer");
+      this.phase = "connect";
       await this.connection.setRemoteDescription(answer);
     });
   }
   /** One bounded complete SDP per side. No separate trickle ICE queue or stale candidate reuse. */
   private async gathered(): Promise<RTCSessionDescriptionInit> {
     const peer = this.connection;
+    this.phase = "gather";
     this.assertActive();
     if (peer.iceGatheringState !== "complete") await new Promise<void>((resolve, reject) => {
       const cleanup = () => { peer.removeEventListener("icegatheringstatechange", update); this.pendingIce.delete(cancel); };
@@ -172,6 +182,7 @@ export class HybridMediaPeer {
       const sample = readDirectMediaSample(await this.connection.getStats());
       if (this.terminal()) return;
       if (sample.relay) { this.fail("relay"); return; }
+      if(this.connection.connectionState === "connected" && (this.phase === "connect" || this.phase === "answer")) this.phase = "media";
       const expected = [...new Set(this.options.expected())].sort();
       const signature = expected.join(",");
       const changed = signature !== this.previousExpected;
