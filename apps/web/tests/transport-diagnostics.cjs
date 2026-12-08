@@ -7,10 +7,11 @@ const stats=(t,bytes,frames,type='host')=>new Map([
  ['l',{candidateType:type,address:'192.0.2.1'}],['r',{candidateType:'srflx',address:'192.0.2.2'}],
  ['video',{id:'video',type:'inbound-rtp',kind:'video',transportId:'transport',timestamp:t,bytesReceived:bytes,framesDecoded:frames,packetsReceived:frames*10,packetsLost:0,framesPerSecond:60,frameWidth:1920,frameHeight:1080,jitter:.003,freezeCount:0}]
 ]);
-const sample=directSampler();assert.equal(sample(stats(1000,1000,10)).video.route,'—');
-const good=sample(stats(2000,501000,70));assert.equal(good.video.route,'P2P');assert.equal(good.video.bitrate,4000);assert.equal(good.video.rtt,18);assert.equal(good.audio.route,'—');
-assert.equal(sample(stats(3000,501000,70)).video.route,'—','no decode progress');
-assert.equal(sample(stats(4000,1001000,130,'relay')).video.route,'—','TURN is not P2P');
+const epoch=Date.UTC(2026,11,8),sample=directSampler();
+assert.equal(sample(stats(epoch+1000,1000,10)).video.route,'—');
+const good=sample(stats(epoch+2000,501000,70));assert.equal(good.video.route,'P2P');assert.equal(good.video.bitrate,4000);assert.equal(good.video.rtt,18);assert.equal(good.audio.route,'—');
+assert.equal(sample(stats(epoch+3000,501000,70)).video.route,'—','no decode progress');
+assert.equal(sample(stats(epoch+4000,1001000,130,'relay')).video.route,'—','TURN is not P2P');
 assert.equal(sanitizeTransportSnapshot({...good,video:{...good.video,local:'relay'}}).video.route,'—');
 assert.ok(!JSON.stringify(sanitizeTransportSnapshot(good)).includes('192.0.2.'));
 const room={},guest='guest-a';cacheSfuStats(room,[{direction:'in',participant:guest,kind:'video',source:'camera',bitrateKbps:3000,width:1280,height:720,fps:30}]);cacheDirectStats(room,guest,good);
@@ -27,3 +28,9 @@ assert.equal(readOutputDiagnostics('room-a','guest-b',outputs,101)[0].sample,nul
 assert.equal(readOutputDiagnostics('room-a',guest,[{identity:'output-a',sid:'sid-new'}],101)[0].sample,null);
 assert.equal(readOutputDiagnostics('room-a',guest,outputs,7000)[0].sample,null);
 console.log('PASS: real candidate pair and decoder progress, rates, no relay/false P2P, independent actual selection and stale scoped output samples');
+
+const av=directSampler(),audioReport=(time,bytes,samples,packets,lost)=>{const r=stats(time,bytes*10,samples/800);r.set('audio',{id:'audio',type:'inbound-rtp',kind:'audio',transportId:'transport',timestamp:time,bytesReceived:bytes,totalSamplesReceived:samples,packetsReceived:packets,packetsLost:lost,jitter:.005});return r;};
+av(audioReport(epoch,1000,48000,100,1));
+const real=av(audioReport(epoch+1000,17000,96000,150,2));assert.equal(real.audio.route,'P2P');assert.equal(real.audio.bitrate,128);assert.equal(real.audio.loss,100/51);
+assert.equal(av(audioReport(epoch+1000,18000,100000,160,2)).audio.route,'—','duplicate timestamp invalid');
+console.log('PASS: epoch-based Chromium timestamp, audio bitrate and loss calculation');

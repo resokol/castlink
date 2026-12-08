@@ -8,9 +8,11 @@ import assert from 'node:assert/strict';
 
 const source = stripTypeScriptTypes(await readFile(new URL('../lib/hybrid-media-peer.ts', import.meta.url), 'utf8'));
 const trickle = process.env.CASTLINK_TEST_TRICKLE === '1';
+const diagnostics=stripTypeScriptTypes(await readFile(new URL('../lib/transport-diagnostics.ts',import.meta.url),'utf8'));
 const scenario = `
 const trickle = ${JSON.stringify(trickle)};
 import { HybridMediaPeer } from '/peer.js';
+import { directSampler } from '/diagnostics.js';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const check = (ok, why) => { if (!ok) throw Error(why); };
 const peers = [], cleanup = [];
@@ -69,6 +71,13 @@ try {
   await ready([...reserveA,...reserveB]);
   const directA=await pair(a,studio,'directA'),directB=await pair(b,studio,'directB');
   await ready([...directA,...directB]);
+  const sampler=directSampler();
+  const report=await directA[0].peer.connection.getStats();sampler(report);
+  await sleep(1100);
+  const diagnostic=sampler(await directA[0].peer.connection.getStats());
+  check(diagnostic.video.route==='P2P'&&diagnostic.video.bitrate>0,'actual video metrics '+JSON.stringify(diagnostic.video));
+  check(diagnostic.audio.route==='P2P'&&diagnostic.audio.bitrate>0,'actual audio metrics '+JSON.stringify(diagnostic.audio));
+  const timestamp=[...report.values()].find(s=>s.type==='inbound-rtp')?.timestamp;
   const unaffected=[...reserveA,...reserveB,...directB];
   const before=await Promise.all(unaffected.map(measure));
   directA[0].peer.fail('ice');directA[1].peer.close();
@@ -87,7 +96,7 @@ try {
   const final=await Promise.all(unaffected.map(measure));
   check(final.every((m,i)=>m.video>after[i].video&&m.audio>after[i].audio),'reserve stalled during repeated retry');
   check([a,b,studio].every(s=>Object.values(s).every(t=>t.readyState==='live')),'shared track ended');
-  window.result={pass:true,before,after,scope:'real local WebRTC parallel pairs; no LiveKit or production',trickle};
+  window.result={pass:true,before,after,scope:'real local WebRTC parallel pairs; no LiveKit or production',trickle,diagnostic,timestamp};
 } catch(e){window.result={pass:false,error:String(e)};}
 finally { peers.forEach(p=>p.close());cleanup.forEach(f=>f());await context.close(); await fetch('/result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(window.result)}); }
 `;
@@ -99,7 +108,8 @@ const server=createServer((req,res)=>{
   if(req.url==='/result'&&req.method==='POST'){
     let body='';req.on('data',chunk=>{body+=chunk;if(body.length>100000)req.destroy();});
     req.on('end',()=>{try{answer(JSON.parse(body));res.end('ok');}catch{res.writeHead(400);res.end();}});
-  } else if(req.url==='/peer.js'){res.writeHead(200,{'Content-Type':'text/javascript'});res.end(source);}
+  } else if(req.url==='/diagnostics.js'){res.writeHead(200,{'Content-Type':'text/javascript'});res.end(diagnostics);}
+  else if(req.url==='/peer.js'){res.writeHead(200,{'Content-Type':'text/javascript'});res.end(source);}
   else if(req.url==='/scenario.js'){res.writeHead(200,{'Content-Type':'text/javascript'});res.end(scenario);}
   else{res.writeHead(200,{'Content-Type':'text/html'});res.end('<!doctype html><script type="module" src="/scenario.js"></script>');}
 });

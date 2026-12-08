@@ -5,6 +5,9 @@ export type TransportSnapshot={video:Metric;audio:Metric};
 export type TransportRow={guest:string;output:string;sample:TransportSnapshot|null};
 const blank=():Metric=>({route:"—",bitrate:null,fps:null,width:null,height:null,rtt:null,loss:null,jitter:null,freezes:null,local:null,remote:null,decoded:null});
 const num=(v:unknown):number|null=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1e12?v:null;
+// RTCStats.timestamp is an epoch-based DOMHighResTimeStamp in Chromium,
+// commonly above 10^12 ms. It is not a displayed metric.
+const counter=(v:unknown):number|null=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=Number.MAX_SAFE_INTEGER?v:null;
 const ms=(v:unknown)=>{const n=num(v);return n===null?null:n*1000;};
 const candidate=(v:unknown)=>typeof v==="string"&&["host","srflx","prflx","relay"].includes(v)?v:null;
 const inbound=new WeakMap<object,{at:number;streams:StreamStat[]}>();
@@ -21,7 +24,7 @@ export function directSampler(){
     const result={video:blank(),audio:blank()},next=new Map<string,{time:number;bytes:number;received:number|null;lost:number|null;decoded:number}>();
     report.forEach(s=>{
       const kind=s.kind||s.mediaType;if(s.type!=="inbound-rtp"||s.isRemote||(kind!=="video"&&kind!=="audio"))return;
-      const key=String(s.id),time=num(s.timestamp),bytes=num(s.bytesReceived),received=num(s.packetsReceived),lost=num(s.packetsLost),decoded=num(kind==="video"?s.framesDecoded:s.totalSamplesReceived);
+      const key=String(s.id),time=counter(s.timestamp),bytes=counter(s.bytesReceived),received=counter(s.packetsReceived),lost=counter(s.packetsLost),decoded=counter(kind==="video"?s.framesDecoded:s.totalSamplesReceived);
       const p=previous.get(key);
       if(time!==null&&bytes!==null&&decoded!==null)next.set(key,{time,bytes,received,lost,decoded});
       const transport=report.get(s.transportId),pair=transport?.selectedCandidatePairId?report.get(transport.selectedCandidatePairId):undefined;
