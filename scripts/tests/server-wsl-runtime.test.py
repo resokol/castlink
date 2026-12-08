@@ -18,6 +18,28 @@ class RuntimeTest(unittest.TestCase):
     def fresh(self, folder, address='192.168.1.23', media='192.168.1.23', **kw):
         return runtime.init_state(folder, address, media, RELEASE, HASH, **kw)
 
+    def test_flexfec_offline_toggle_preserves_other_configuration(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temp:
+            folder=Path(temp)/'state';conf=Path(temp)/'config';conf.mkdir()
+            state=self.fresh(folder,'studio.example.org','203.0.113.2')
+            creds=json.loads((folder/'secrets.json').read_text())
+            old=runtime.configs(state,creds,set())['livekit.json'];path=conf/'livekit.json';path.write_text(old)
+            def systemctl(command,**kwargs):
+                return SimpleNamespace(stdout='disabled' if command[1]=='is-enabled' else 'inactive',returncode=1)
+            with patch.object(runtime,'STATE',folder),patch.object(runtime,'CONFIG',conf),patch.object(runtime,'maintenance_gate',return_value=None),patch.object(runtime.subprocess,'run',side_effect=systemctl),patch.object(runtime.pwd,'getpwnam',return_value=SimpleNamespace(pw_uid=0,pw_gid=0)),patch.object(runtime.os,'chown'):
+                self.assertEqual(runtime.flexfec_settings(state),{'enabled':False,'canChange':True})
+                self.assertEqual(runtime.flexfec_settings(state,True),{'enabled':True,'canChange':True})
+                enabled=runtime.load_state(folder);self.assertTrue(enabled['flexfecUpstreamEnabled'])
+                cfg=json.loads(path.read_text());self.assertTrue(cfg['rtc'].pop('flexfec')['upstream_enabled']);self.assertEqual(cfg,json.loads(old))
+                with patch.object(runtime.subprocess,'run',return_value=SimpleNamespace(stdout='active',returncode=0)):
+                    with self.assertRaises(ValueError):runtime.flexfec_settings(enabled,False)
+                self.assertTrue(runtime.load_state(folder)['flexfecUpstreamEnabled'])
+                runtime.flexfec_settings(enabled,False)
+                self.assertEqual(path.read_text(),old)
+                self.assertFalse(runtime.load_state(folder)['flexfecUpstreamEnabled'])
+
     def test_state_rerun_preserves_every_byte_and_identity(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp) / 'state'

@@ -42,3 +42,16 @@ export function liveOutputRates(room: string, now = Date.now()) {
   }
   return result;
 }
+
+/** Guest's actual measured SFU publisher payload; do not count direct peers as SFU. */
+export function liveGuestPublisherRates(room:string,identity:string,trackSids:{video?:string;audio?:string},now=Date.now()){
+  const sample=cache.samples.get(room+"\0"+identity);
+  const result:{videoKbps:number|null;audioKbps:number|null}={videoKbps:null,audioKbps:null};
+  if(!sample||sample.role!=="guest"||sample.state!=="connected"||now-sample.at<0||now-sample.at>8000)return result;
+  for(const kind of ["video","audio"] as const){
+    const sid=trackSids[kind];if(!sid)continue;
+    const streams=sample.streams.filter(s=>s.direction==="out"&&s.kind===kind&&s.trackSid===sid&&s.bitrateKbps!=null);
+    if(streams.length)result[kind==="video"?"videoKbps":"audioKbps"]=Math.round(streams.reduce((sum,s)=>sum+s.bitrateKbps!,0));
+  }
+  return result;
+}

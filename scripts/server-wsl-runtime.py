@@ -112,7 +112,7 @@ def load_state(folder=None):
         if str(uuid.UUID(state['installationId'])) != state['installationId'] or state['nodeId'] != 'srv-' + state['installationId'].replace('-', ''): raise ValueError()
         if address(state['address']) != state['address'] or media_address(state['mediaIp']) != state['mediaIp']: raise ValueError()
         if address(state['turnHost']) != state['turnHost'] or state['origin'] != 'https://' + state['address']: raise ValueError()
-        if type(state['publicHttps']) is not bool or state['databasePhase'] not in ('new', 'migrations', 'seed'): raise ValueError()
+        if type(state.get('flexfecUpstreamEnabled', False)) is not bool or type(state['publicHttps']) is not bool or state['databasePhase'] not in ('new', 'migrations', 'seed'): raise ValueError()
         if not re.fullmatch(r'[a-f0-9]{64}', state['roomCreationPasswordHash']): raise ValueError()
         if set(credentials) != {'password', 'livekitSecret', 'session', 'encryption', 'setupToken', 'nodeSecret', 'livekitKey'}: raise ValueError()
         for key, value in credentials.items():
@@ -180,6 +180,7 @@ def configs(state, credentials, local_ipv4s, gate=None):
        'keys': {c['livekitKey']: c['livekitSecret']}, 'turn': {'enabled': True, 'domain': s['turnHost'], 'udp_port': 3478,
        'tls_port': 5349, 'external_tls': True, 'proxy_protocol': True, 'proxy_protocol_trusted_cidrs': ['127.0.0.1/32'],
        'relay_range_start': 30000, 'relay_range_end': 30031, 'allow_restricted_peer_cidrs': [s['mediaIp'] + '/32']}}
+    if s.get('flexfecUpstreamEnabled', False): livekit['rtc']['flexfec'] = {'upstream_enabled': True}
     # Bind the UDP mux to the permitted local peer; do not exclude NAT-only advertised addresses.
     if s['mediaIp'] in local_ipv4s: livekit['rtc']['ips'] = {'includes': [s['mediaIp'] + '/32']}
     global_lines = ['{', ' admin off', ' auto_https disable_redirects', ' skip_install_trust', ' https_port 8443', ' default_sni ' + s['address'],
@@ -569,13 +570,41 @@ def runtime_status(state):
         except ValueError: pass
     payload = {'origin': state['origin'], 'mediaIp': state['mediaIp'], 'turnHost': state['turnHost'],
        'buildId': state['release']['buildId'], 'ready': verified, 'stopped': stopped, 'readiness': 'https-db-livekit-verified' if verified else ('stopped' if stopped else 'not-ready'),
-       'mediaTested': False, 'caPath': None if state['publicHttps'] else str(STATE / 'caddy/caddy/pki/authorities/local/root.crt'), 'services': active}
+       'flexfecUpstreamEnabled': state.get('flexfecUpstreamEnabled', False), 'mediaTested': False, 'caPath': None if state['publicHttps'] else str(STATE / 'caddy/caddy/pki/authorities/local/root.crt'), 'services': active}
     return payload, 0 if verified or stopped else 3
+
+
+def flexfec_settings(state, enabled=None):
+    # Queries are read-only. Mutations are refused unless the owned runtime is fully stopped.
+    target = subprocess.run(['/usr/bin/systemctl','is-enabled','castlink-server.target'],text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10)
+    stopped = target.stdout.strip() == 'disabled' and all(subprocess.run(['/usr/bin/systemctl','is-active',name],text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10).stdout.strip() == 'inactive' for name in SERVICES)
+    if enabled is None:
+        return {'enabled': state.get('flexfecUpstreamEnabled', False), 'canChange': stopped}
+    if not stopped: raise ValueError('Stop CastLink before changing FlexFEC; active media was not interrupted')
+    if state.get('flexfecUpstreamEnabled', False) == enabled:
+        return {'enabled': enabled, 'canChange': True}
+    path = CONFIG / 'livekit.json'
+    old = path.read_text()
+    credentials = json.loads((STATE / 'secrets.json').read_text())
+    # Compare exact generated configuration before changing only the known boolean.
+    variants = (set(), {state['mediaIp']})
+    matching = next((ips for ips in variants if old == configs(state, credentials, ips, gate=maintenance_gate())['livekit.json']), None)
+    if matching is None: raise ValueError('Existing LiveKit configuration differs; no settings were changed')
+    new_state = dict(state, flexfecUpstreamEnabled=enabled)
+    new_config = configs(new_state, credentials, matching, gate=maintenance_gate())['livekit.json']
+    account = pwd.getpwnam('castlink-livekit')
+    try:
+        write_private(path, new_config); os.chown(path, account.pw_uid, account.pw_gid)
+        write_private(STATE / 'state.json', new_state)
+    except OSError:
+        write_private(path, old); os.chown(path, account.pw_uid, account.pw_gid)
+        raise
+    return {'enabled': enabled, 'canChange': True}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['init', 'start', 'status', 'stop', 'owner-access', 'preflight', 'postgres-init', 'bootstrap', 'turn-daemon'])
+    parser.add_argument('command', choices=['init', 'start', 'status', 'stop', 'owner-access', 'preflight', 'postgres-init', 'bootstrap', 'turn-daemon', 'flexfec-status', 'flexfec-enable', 'flexfec-disable'])
     parser.add_argument('--address'); parser.add_argument('--media-ip'); parser.add_argument('--turn-host')
     parser.add_argument('--room-creation-password-file', type=Path)
     parser.add_argument('--lang', choices=list(TEXT), default='ru')
@@ -585,7 +614,7 @@ def main(argv=None):
     if args.command != 'init' and any([args.address, args.media_ip, args.turn_host, args.room_creation_password_file, args.public_https is not None]):
         raise ValueError('Setup options require init; saved settings were not changed')
     operation_lock = None
-    if args.command in ('init', 'start', 'stop', 'status', 'owner-access'):
+    if args.command in ('init', 'start', 'stop', 'status', 'owner-access', 'flexfec-status', 'flexfec-enable', 'flexfec-disable'):
         operation_lock = os.open('/run/castlink-server.lock', os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(operation_lock, fcntl.LOCK_EX)
     if args.command == 'preflight': preflight_ports(); return
@@ -605,6 +634,8 @@ def main(argv=None):
         print(text['preserved'] if existing else state['origin'])
         return
     state = load_state()
+    if args.command in ('flexfec-status', 'flexfec-enable', 'flexfec-disable'):
+        print(json.dumps(flexfec_settings(state, None if args.command == 'flexfec-status' else args.command == 'flexfec-enable'))); return
     if args.command == 'owner-access':
         print(json.dumps(owner_access(state))); return
     if args.command == 'stop':

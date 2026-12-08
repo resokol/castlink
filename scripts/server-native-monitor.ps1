@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1 bridge for the existing, separately authorized monitor API.
+﻿# Windows PowerShell 5.1 bridge for the existing, separately authorized monitor API.
 # Dot-source only. No host Node, browser, password prompt or TLS override is used.
 
 function New-CastlinkMonitorError([string]$Message, [int]$StatusCode = 0) {
@@ -73,7 +73,7 @@ function Invoke-CastlinkMonitorInstaller($Binding, [ValidateSet('OwnerAccess')][
 }
 
 function Invoke-CastlinkMonitorRequest($Binding, [Net.CookieContainer]$Cookies, [string]$Path, [string]$Body = '') {
-    if ($Path -notmatch '^/api/(super-admin-access|super-admin/room-inventory|super-admin/metrics\?range=24h|super-admin/events\?level=all(?:&cursor=[1-9][0-9]{0,15})?)$') { throw (New-CastlinkMonitorError 'Unsupported native monitor request.') }
+    if ($Path -notmatch '^/api/(super-admin-access|super-admin/room-inventory(?:\?live=1)?|super-admin/metrics\?range=24h|super-admin/events\?level=all(?:&cursor=[1-9][0-9]{0,15})?)$') { throw (New-CastlinkMonitorError 'Unsupported native monitor request.') }
     $response = $null; $stream = $null; $memory = New-Object IO.MemoryStream
     try {
         # HttpWebRequest uses Windows system roots and normal hostname validation.
@@ -161,22 +161,57 @@ function Assert-CastlinkMonitorSnapshot($Snapshot) {
     foreach ($sample in @($Snapshot.history)) { if (-not (Test-CastlinkMonitorNumber $sample.at) -or $sample.at -lt 0) { throw (New-CastlinkMonitorError 'Server monitoring sample timestamp is invalid.') } }
 }
 
+function Invoke-CastlinkNativeFlex($Binding,[ValidateSet('flexfec-status','flexfec-enable','flexfec-disable')][string]$Action) {
+    $distro='CastLink-Server-'+$Binding.installationId.Substring(0,12)
+    $info=New-Object Diagnostics.ProcessStartInfo
+    $info.FileName=Join-Path $env:WINDIR 'System32/wsl.exe'
+    $info.Arguments="-d $distro -- /usr/local/bin/castlink-server $Action"
+    $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+    $process=New-Object Diagnostics.Process;$process.StartInfo=$info
+    try{
+        [void]$process.Start();$out=$process.StandardOutput.ReadToEndAsync();$err=$process.StandardError.ReadToEndAsync()
+        if(-not $process.WaitForExit(120000)){throw 'FlexFEC status is uncertain; refresh before retrying'}
+        if($process.ExitCode -ne 0 -or $out.Result.Length -gt 4096){throw 'FlexFEC operation refused; stop the owned server first'}
+        $result=$out.Result|ConvertFrom-Json
+        if($result.enabled -isnot [bool] -or $result.canChange -isnot [bool]){throw 'Invalid FlexFEC status'}
+        return $result
+    }finally{$process.Dispose()}
+}
+function Invoke-CastlinkNativeOperator([string]$BindingFile,[string]$Mode,[string]$Body=''){
+    $binding=Read-CastlinkNativeMonitorBinding $BindingFile
+    $lease=[IO.FileStream]::new((Join-Path $binding.installRoot 'operation.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    try{
+        if($Mode -cin @('FlexEnable','FlexDisable')){return Invoke-CastlinkNativeFlex $binding $(if($Mode -ceq 'FlexEnable'){'flexfec-enable'}else{'flexfec-disable'})}
+    }finally{$lease.Dispose()}
+    if($Mode -cnotin @('RoomCreate','RoomDelete')){throw 'Unknown native operator action'}
+    $monitorLease=[IO.FileStream]::new((Join-Path $binding.installRoot 'native-monitor.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    try{
+        $cookies=Get-CastlinkMonitorSession $binding
+        $result=Invoke-CastlinkMonitorRequest $binding $cookies '/api/super-admin/room-inventory' $Body
+        if($result.ok -ne $true){throw 'Room operation refused'}
+        return $result
+    }finally{$monitorLease.Dispose()}
+}
+
 function Get-CastlinkNativeMonitorSnapshot {
     param([Parameter(Mandatory = $true)][string]$BindingFile)
     $binding = Read-CastlinkNativeMonitorBinding $BindingFile
     $lease = [IO.FileStream]::new((Join-Path $binding.installRoot 'native-monitor.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     try {
+        $flex=$null;try{$flex=Invoke-CastlinkNativeFlex $binding 'flexfec-status'}catch{}
+        if($flex -and $flex.canChange){return [pscustomobject]@{flexfec=$flex;nativeStatus=[pscustomobject]@{state='stopped'}}}
         $cookies = Get-CastlinkMonitorSession $binding
         try { $snapshot = Invoke-CastlinkMonitorRequest $binding $cookies '/api/super-admin/metrics?range=24h' }
         catch { if ($_.Exception.Data['StatusCode'] -in @(401,403)) { Remove-Item -LiteralPath (Join-Path $binding.installRoot 'native-monitor-session.dat') -Force -ErrorAction SilentlyContinue }; throw }
         Assert-CastlinkMonitorSnapshot $snapshot
+        if($flex){$snapshot|Add-Member NoteProperty flexfec $flex -Force}
         # Older servers may not have the inventory endpoint. Keep metrics independent of that capability.
         try {
-            $inventory = Invoke-CastlinkMonitorRequest $binding $cookies '/api/super-admin/room-inventory'
+            $inventory = Invoke-CastlinkMonitorRequest $binding $cookies '/api/super-admin/room-inventory?live=1'
             if ($null -ne $inventory.rooms -and @($inventory.rooms).Count -le 10000) {
                 $names = @($inventory.rooms | ForEach-Object {
                     if ($_.name -isnot [string] -or $_.name.Length -lt 1 -or $_.name.Length -gt 100 -or $_.studioId -isnot [string]) { throw 'Invalid room inventory' }
-                    [pscustomobject]@{name=$_.name;studioId=$_.studioId}
+                    [pscustomobject]@{name=$_.name;studioId=$_.studioId;connections=$_.connections;casters=@($_.casters | Select-Object -First 256)}
                 })
                 $snapshot | Add-Member -NotePropertyName roomInventory -NotePropertyValue $names -Force
             }

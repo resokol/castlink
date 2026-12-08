@@ -1,4 +1,4 @@
-param([string]$BridgePath)
+﻿param([string]$BridgePath)
 $ErrorActionPreference = 'Stop'
 if (-not $BridgePath) { $BridgePath = Join-Path $PSScriptRoot '../server-native-monitor.ps1' }
 . $BridgePath
@@ -75,10 +75,11 @@ try {
     $script:fixtureSnapshot = [pscustomobject]@{generatedAt=$script:fixtureNow;scope='wsl';intervalMs=5000;retentionMs=86400000;windowMs=86400000;resolutionMs=120000;aggregation='max';storage=[pscustomobject]@{state='ok';droppedEvents=3;samplerRunning=$true};latest=[pscustomobject]@{at=$script:fixtureNow;cpuPercent=0};history=@([pscustomobject]@{at=$script:fixtureNow;cpuPercent=0;connections=$null;memoryUsedBytes=1048576;password='PRIVATE_METRIC';services=[pscustomobject]@{web='ok';livekit='unavailable';roomStore='ok'}})}
     function Get-CastlinkMonitorSession($Binding) { return (New-Object Net.CookieContainer) }
     $script:fixtureDenied = $true; $script:fixturePageCalls = 0; $script:fixtureInventorySupported = $true
-    function Invoke-CastlinkMonitorRequest($Binding, $Cookies, [string]$Path, [string]$Body = '') {
+    function Invoke-CastlinkNativeFlex { throw 'Fixture: no real WSL' }
+function Invoke-CastlinkMonitorRequest($Binding, $Cookies, [string]$Path, [string]$Body = '') {
         if ($script:fixtureDenied) { throw (New-CastlinkMonitorError 'Access denied.' 403) }
         if ($Path -eq '/api/super-admin/metrics?range=24h') { return ($script:fixtureSnapshot | ConvertTo-Json -Depth 10 | ConvertFrom-Json) }
-        if ($Path -eq '/api/super-admin/room-inventory') {
+        if ($Path -eq '/api/super-admin/room-inventory?live=1') {
             if (-not $script:fixtureInventorySupported) { throw (New-CastlinkMonitorError 'Missing endpoint' 404) }
             return [pscustomobject]@{rooms=@([pscustomobject]@{studioId='studio-default';name='DEADLOCK'},[pscustomobject]@{studioId='studio-default';name='VIEW'})}
         }
@@ -151,7 +152,7 @@ try {
                 Assert ($Cookies.GetCookies([Uri]$Binding.origin).Count -eq 1) 'Metrics require an owner session'
                 return $script:fixtureSnapshot
             }
-            if ($Path -ceq '/api/super-admin/room-inventory') { throw (New-CastlinkMonitorError 'Missing endpoint' 404) }
+            if ($Path -ceq '/api/super-admin/room-inventory?live=1') { throw (New-CastlinkMonitorError 'Missing endpoint' 404) }
             Assert ($Path -ceq '/api/super-admin-access') 'Unexpected auth endpoint'
             if (-not $script:fixtureReachable) { throw (New-CastlinkMonitorError 'Unavailable' 503) }
             if (-not $Body) { return [pscustomobject]@{allowed=$false} }

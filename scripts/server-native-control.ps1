@@ -51,7 +51,7 @@ function Open-CastlinkNativeMaintenance($Binding,[string]$Language){
 
 function Get-CastlinkNativePanelText([string]$Key,[string]$Language='ru') {
   $catalog=@{
-    statistics=@('Статистика сервера','Server statistics','服务器统计'); export=@('Экспорт ZIP за 24 часа','Export 24-hour ZIP','导出24小时 ZIP');
+    flexTitle=@('FlexFEC (приём LiveKit)','FlexFEC (LiveKit reception)','FlexFEC（LiveKit 接收）'); flexHint=@('Остановите сервер перед изменением. P2P не меняется.','Stop server before changing. P2P unchanged.','更改前停止服务器。P2P 不变。'); flexOn=@('Включено','Enabled','已启用'); flexOff=@('Выключено','Disabled','已禁用'); flexToggle=@('Изменить FlexFEC','Change FlexFEC','更改 FlexFEC'); roomCreate=@('Создать комнату','Create room','创建房间'); roomDelete=@('Удалить комнату','Delete room','删除房间'); roomName=@('Название новой комнаты','New room name','新房间名称'); roomConfirm=@('Удалить пустую комнату?','Delete empty room?','删除空房间？'); statistics=@('Статистика сервера','Server statistics','服务器统计'); export=@('Экспорт ZIP за 24 часа','Export 24-hour ZIP','导出24小时 ZIP');
     rooms=@('Комнаты: настроено / активно','Rooms: configured / active','房间：已配置 / 活跃'); roomInventory=@('Все комнаты сервера','All server rooms','服务器所有房间'); noRooms=@('Нет настроенных комнат','No configured rooms','没有配置的房间'); participants=@('Подключения / кастеры','Connections / casters','连接 / 推流者');
     cpu=@('CPU','CPU','CPU'); memory=@('Память','Memory','内存'); disk=@('Диск данных','Data disk','数据磁盘'); network=@('Сеть: вход / выход, Мбит/с','Network: in / out, Mbps','网络：入站 / 出站，Mbps');
     uptime=@('Время работы web','Web process uptime','Web 进程运行时间'); rss=@('Память процесса web','Web process memory','Web 进程内存');
@@ -76,6 +76,11 @@ function Format-CastlinkNativeNumber($Value,[string]$Suffix='') {
   $number=0.0
   if(-not [double]::TryParse([string]$Value,[Globalization.NumberStyles]::Float,[Globalization.CultureInfo]::InvariantCulture,[ref]$number) -or [double]::IsNaN($number) -or [double]::IsInfinity($number) -or $number -lt 0){return '—'}
   return $number.ToString('0.#',[Globalization.CultureInfo]::InvariantCulture)+$Suffix
+}
+function Format-CastlinkNativeBitrate($Value){
+  if((Format-CastlinkNativeNumber $Value) -ceq '—'){return '—'}
+  if([double]$Value -ge 1000){return ([double]$Value/1000).ToString('0.00',[Globalization.CultureInfo]::GetCultureInfo('ru-RU'))+' Мбит/с'}
+  return ([double]$Value).ToString('0',[Globalization.CultureInfo]::GetCultureInfo('ru-RU'))+' кбит/с'
 }
 function Format-CastlinkNativeBytes($Value) {
   if($null -eq $Value){return '—'}
@@ -148,7 +153,7 @@ function Invoke-CastlinkNativeControlAction([string]$BindingFile,[ValidateSet('S
 
 function Start-CastlinkNativePanelWork([string]$Source,[string]$BindingFile,[string]$Mode,[string]$Destination='') {
   $pipeline=[PowerShell]::Create()
-  $null=$pipeline.AddScript('param($source,$binding,$mode,$destination);$ErrorActionPreference="Stop";. $source -FunctionsOnly;if($mode -ceq "snapshot"){. (Join-Path (Split-Path $source -Parent) "server-native-monitor.ps1");Get-CastlinkNativeMonitorSnapshot -BindingFile $binding}elseif($mode -ceq "export"){. (Join-Path (Split-Path $source -Parent) "server-native-monitor.ps1");Export-CastlinkNativeMonitorBundle -BindingFile $binding -Destination $destination}else{Invoke-CastlinkNativeControlAction -BindingFile $binding -Action $mode}').AddArgument($Source).AddArgument($BindingFile).AddArgument($Mode).AddArgument($Destination)
+  $null=$pipeline.AddScript('param($source,$binding,$mode,$destination);$ErrorActionPreference="Stop";. $source -FunctionsOnly;if($mode -ceq "snapshot"){. (Join-Path (Split-Path $source -Parent) "server-native-monitor.ps1");Get-CastlinkNativeMonitorSnapshot -BindingFile $binding}elseif($mode -ceq "export"){. (Join-Path (Split-Path $source -Parent) "server-native-monitor.ps1");Export-CastlinkNativeMonitorBundle -BindingFile $binding -Destination $destination}elseif($mode -cin @(''FlexEnable'',''FlexDisable'',''RoomCreate'',''RoomDelete'')){. (Join-Path (Split-Path $source -Parent) ''server-native-monitor.ps1'');Invoke-CastlinkNativeOperator -BindingFile $binding -Mode $mode -Body $destination}else{Invoke-CastlinkNativeControlAction -BindingFile $binding -Action $mode}').AddArgument($Source).AddArgument($BindingFile).AddArgument($Mode).AddArgument($Destination)
   try{return [pscustomobject]@{pipeline=$pipeline;handle=$pipeline.BeginInvoke();mode=$Mode}}catch{$pipeline.Dispose();throw}
 }
 function Get-CastlinkNativePanelScheduledWork($State,[datetime]$Now=[datetime]::UtcNow) {
@@ -176,13 +181,21 @@ function Add-CastlinkNativeStatisticsView($Window) {
   <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock x:Name="StatisticsTitle" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/><Button x:Name="Export24h" Grid.Column="1" MinHeight="36" Padding="12,7"/></Grid>
   <TextBlock x:Name="StatisticsFreshness" Foreground="{DynamicResource MutedBrush}" Margin="0,7,0,10" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
   <Grid x:Name="MetricGrid"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions></Grid>
-  <Expander x:Name="RoomInventory" Margin="0,8,0,0" Visibility="Collapsed"><ScrollViewer MaxHeight="190" VerticalScrollBarVisibility="Auto"><TextBlock x:Name="RoomInventoryNames" Margin="8,6" TextWrapping="Wrap"/></ScrollViewer></Expander>
+  <StackPanel Margin="0,8,0,0"><TextBlock x:Name="FlexTitle" FontWeight="SemiBold"/><TextBlock x:Name="FlexStatus" Margin="0,4,0,4"/><TextBlock x:Name="FlexHint" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/><Button x:Name="FlexToggle" Margin="0,6,0,0" MinHeight="30"/></StackPanel>
+  <Expander x:Name="RoomInventory" Margin="0,8,0,0" Visibility="Collapsed"><StackPanel>
+    <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto"><TextBlock x:Name="RoomInventoryNames" Margin="8,6" TextWrapping="Wrap"/></ScrollViewer>
+    <ComboBox x:Name="RoomSelection" Margin="0,4,0,4" DisplayMemberPath="label"/>
+    <Button x:Name="RoomDelete" MinHeight="30" Margin="0,0,0,6"/>
+    <TextBlock x:Name="RoomNameLabel" Foreground="{DynamicResource MutedBrush}"/>
+    <TextBox x:Name="RoomName" MaxLength="100" Margin="0,3,0,4"/>
+    <Button x:Name="RoomCreate" MinHeight="30"/>
+  </StackPanel></Expander>
   <TextBlock x:Name="StatisticsScope" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,8,0,0"/>
   <TextBlock x:Name="MoscowClock" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
 </StackPanel>
 '@
   $view=[Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
-  $controls=@{root=$view;title=$view.FindName('StatisticsTitle');freshness=$view.FindName('StatisticsFreshness');export=$view.FindName('Export24h');scope=$view.FindName('StatisticsScope');clock=$view.FindName('MoscowClock');roomInventory=$view.FindName('RoomInventory');roomInventoryNames=$view.FindName('RoomInventoryNames');metrics=@{}}
+  $controls=@{root=$view;title=$view.FindName('StatisticsTitle');freshness=$view.FindName('StatisticsFreshness');export=$view.FindName('Export24h');scope=$view.FindName('StatisticsScope');clock=$view.FindName('MoscowClock');roomInventory=$view.FindName('RoomInventory');roomInventoryNames=$view.FindName('RoomInventoryNames');flexTitle=$view.FindName('FlexTitle');flexStatus=$view.FindName('FlexStatus');flexHint=$view.FindName('FlexHint');flexToggle=$view.FindName('FlexToggle');roomSelection=$view.FindName('RoomSelection');roomName=$view.FindName('RoomName');roomNameLabel=$view.FindName('RoomNameLabel');roomCreate=$view.FindName('RoomCreate');roomDelete=$view.FindName('RoomDelete');metrics=@{}}
   $grid=$view.FindName('MetricGrid');$index=0
   foreach($key in @('rooms','participants','cpu','memory','disk','network','uptime','rss')){
     if($index%2 -eq 0){$null=$grid.RowDefinitions.Add((New-Object Windows.Controls.RowDefinition))}
@@ -204,6 +217,10 @@ function Update-CastlinkNativePanelView($Window,$State) {
   $language=$State.language;$view=$State.view;$snapshot=$State.snapshot
   $Window.FindName('Start').IsEnabled=-not ($State.maintenance -or $State.closing -or $State.control -or $State.pendingControl)
   $Window.FindName('Stop').IsEnabled=-not ($State.maintenance -or $State.closing -or $State.pendingControl -ceq 'Stop' -or $State.control.mode -ceq 'Stop')
+  $busy=$State.maintenance -or $State.closing -or $State.control -or $State.pendingControl -or $State.monitor -or $State.export
+  if($view.flexToggle){$view.flexToggle.IsEnabled=(-not $busy -and $snapshot -and $snapshot.flexfec -and $snapshot.flexfec.canChange)}
+  if($view.roomCreate){$view.roomCreate.IsEnabled=(-not $busy -and $snapshot -and $snapshot.PSObject.Properties['roomInventory'] -and -not $State.monitorFailed)}
+  if($view.roomDelete){$view.roomDelete.IsEnabled=($view.roomCreate.IsEnabled -and $view.roomSelection.SelectedItem -and $null -ne $view.roomSelection.SelectedItem.connections -and $view.roomSelection.SelectedItem.connections -eq 0)}
   $view.export.IsEnabled=-not ($State.maintenance -or $State.closing -or $State.control -or $State.pendingControl -or $State.export -or $State.pendingExport)
   $view.clock.Text=(Get-CastlinkNativePanelText clock $language)+': '+[datetime]::UtcNow.AddHours(3).ToString('dd.MM.yyyy HH:mm:ss')+' UTC+3'
   $freshness=Get-CastlinkNativePanelFreshness $snapshot
@@ -223,12 +240,28 @@ function Update-CastlinkNativePanelView($Window,$State) {
     (Get-CastlinkNativePanelText updated $language)+' '+[DateTimeOffset]::FromUnixTimeMilliseconds([long]$snapshot.latest.at).ToOffset([TimeSpan]::FromHours(3)).ToString('HH:mm:ss')+' UTC+3'
   }else{Get-CastlinkNativePanelText $freshness $language}
   $sample=if($snapshot){$snapshot.latest}else{$null}
+  if($view.flexTitle){
+    $view.flexTitle.Text=Get-CastlinkNativePanelText flexTitle $language;$view.flexHint.Text=Get-CastlinkNativePanelText flexHint $language;$view.flexToggle.Content=Get-CastlinkNativePanelText flexToggle $language
+    $view.flexStatus.Text=if($snapshot -and $snapshot.flexfec){Get-CastlinkNativePanelText $(if($snapshot.flexfec.enabled){'flexOn'}else{'flexOff'}) $language}else{'—'}
+    $view.roomCreate.Content=Get-CastlinkNativePanelText roomCreate $language;$view.roomDelete.Content=Get-CastlinkNativePanelText roomDelete $language;$view.roomNameLabel.Text=Get-CastlinkNativePanelText roomName $language
+  }
   if($view.roomInventory){
     $view.roomInventory.Header=Get-CastlinkNativePanelText roomInventory $language
     if($snapshot -and $snapshot.PSObject.Properties['roomInventory'] -and $freshness -ceq 'fresh'){
       $entries=@($snapshot.roomInventory)
       $multipleStudios=@($entries.studioId | Sort-Object -Unique).Count -gt 1
-      $view.roomInventoryNames.Text=if($entries.Count){($entries | ForEach-Object {if($multipleStudios){[string]$_.studioId+' / '+[string]$_.name}else{[string]$_.name}}) -join [Environment]::NewLine}else{Get-CastlinkNativePanelText noRooms $language}
+      $oldSelection=$view.roomSelection.SelectedItem
+      $view.roomSelection.Items.Clear()
+      $lines=New-Object Collections.Generic.List[string]
+      foreach($entry in $entries){
+        $label=if($multipleStudios){[string]$entry.studioId+' / '+[string]$entry.name}else{[string]$entry.name}
+        $lines.Add($label+$(if($null -ne $entry.connections){' ('+[string]$entry.connections+')'}else{''}))
+        $item=[pscustomobject]@{label=$label;name=$entry.name;studioId=$entry.studioId;connections=$entry.connections}
+        [void]$view.roomSelection.Items.Add($item)
+        if($oldSelection -and $oldSelection.name -ceq $item.name -and $oldSelection.studioId -ceq $item.studioId){$view.roomSelection.SelectedItem=$item}
+        foreach($caster in @($entry.casters)){if($caster -and $caster.name){$lines.Add('  '+[string]$caster.name+' · SFU V '+(Format-CastlinkNativeBitrate $caster.videoKbps)+' / A '+(Format-CastlinkNativeBitrate $caster.audioKbps)+$(if($caster.p2pVideoKbps){' · P2P: '+(@($caster.p2pVideoKbps|ForEach-Object{Format-CastlinkNativeBitrate $_}) -join ', ')}else{''}))}}
+      }
+      $view.roomInventoryNames.Text=if($lines.Count){$lines -join [Environment]::NewLine}else{Get-CastlinkNativePanelText noRooms $language}
       $view.roomInventory.Visibility='Visible'
     }else{$view.roomInventory.Visibility='Collapsed';$view.roomInventoryNames.Text=''}
   }
@@ -287,7 +320,7 @@ function Show-CastlinkNativePanel([string]$BindingFile,[bool]$StartServer=$false
     }
     $tray=New-Object Windows.Forms.NotifyIcon;$icon=New-Object Drawing.Icon((Join-Path $PSScriptRoot 'simple-easy-setup-control.ico'));$tray.Icon=$icon;$tray.Text='CastLink Server'
     $menu=New-Object Windows.Forms.ContextMenuStrip;$trayOpen=$menu.Items.Add('Открыть панель');$trayExit=$menu.Items.Add('Остановить и выйти');$tray.ContextMenuStrip=$menu;$tray.Visible=$true
-    $state=[pscustomobject]@{language=$language;view=$view;snapshot=$null;control=$null;pendingControl='';monitor=$null;export=$null;pendingExport='';monitorFailed=$false;notice='';next=[datetime]::UtcNow;closing=$false;canClose=$false;lastStoppedAt=$null;maintenance=$false}
+    $state=[pscustomobject]@{language=$language;view=$view;snapshot=$null;control=$null;pendingControl='';pendingRoomBody='';monitor=$null;export=$null;pendingExport='';monitorFailed=$false;notice='';next=[datetime]::UtcNow;closing=$false;canClose=$false;lastStoppedAt=$null;maintenance=$false}
     $window.Tag=$state
     $maintenanceButton=New-Object Windows.Controls.Button;$maintenanceButton.Content=Get-CastlinkNativePanelText maintenance $language;$maintenanceButton.MinHeight=36;$maintenanceButton.Margin='0,8,0,0';$view.root.Children.Insert(0,$maintenanceButton);$view.maintenance=$maintenanceButton
     $maintenanceButton.Add_Click({
@@ -305,6 +338,24 @@ function Show-CastlinkNativePanel([string]$BindingFile,[bool]$StartServer=$false
       $helpers.'Request-CastlinkNativePanelControl'($state,$Mode)
       $helpers.'Update-CastlinkNativePanelView'($window,$state)
     }.GetNewClosure()
+    $view.flexToggle.Add_Click({
+      if(-not $view.flexToggle.IsEnabled){return}
+      $state.pendingControl=if($state.snapshot.flexfec.enabled){'FlexDisable'}else{'FlexEnable'}
+    }.GetNewClosure())
+    $view.roomCreate.Add_Click({
+      if(-not $view.roomCreate.IsEnabled){return}
+      $name=$view.roomName.Text.Trim();if(-not $name){return}
+      $studio=if($view.roomSelection.SelectedItem){$view.roomSelection.SelectedItem.studioId}else{'studio-default'}
+      $state.pendingRoomBody=@{action='create';studioId=$studio;name=$name}|ConvertTo-Json -Compress
+      $state.pendingControl='RoomCreate'
+    }.GetNewClosure())
+    $view.roomDelete.Add_Click({
+      if(-not $view.roomDelete.IsEnabled){return}
+      $item=$view.roomSelection.SelectedItem
+      if([Windows.MessageBox]::Show(('Удалить пустую комнату «'+$item.name+'»?'),'CastLink','YesNo','Warning') -ne 'Yes'){return}
+      $state.pendingRoomBody=@{action='delete';studioId=$item.studioId;name=$item.name;confirm=$item.name}|ConvertTo-Json -Compress
+      $state.pendingControl='RoomDelete'
+    }.GetNewClosure())
     $window.FindName('Start').Add_Click({if(-not $state.closing){& $beginControl 'Start'}}.GetNewClosure())
     $window.FindName('Stop').Add_Click({if(-not $state.closing){& $beginControl 'Stop'}}.GetNewClosure())
     $window.FindName('Refresh').Add_Click({$state.next=[datetime]::UtcNow}.GetNewClosure())
@@ -344,6 +395,7 @@ function Show-CastlinkNativePanel([string]$BindingFile,[bool]$StartServer=$false
           elseif($slot -ceq 'export'){$state.notice='exportReady'}
           elseif($job.mode -ceq 'Stop'){$state.lastStoppedAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();if($state.closing){$state.canClose=$true;$window.Close()}}
           elseif($job.mode -ceq 'Start'){$state.lastStoppedAt=$null}
+          elseif($job.mode -ceq 'RoomCreate'){$view.roomName.Text=''}
         }catch{
           $failed=$true
           if($slot -ceq 'monitor'){$state.monitorFailed=$true}else{
@@ -358,8 +410,8 @@ function Show-CastlinkNativePanel([string]$BindingFile,[bool]$StartServer=$false
         if($slot -ceq 'export'){$view.export.IsEnabled=-not $state.closing}
       }
       $scheduled=$helpers.'Get-CastlinkNativePanelScheduledWork'($state)
-      if($scheduled -cin @('Start','Stop')){
-        $state.control=$helpers.'Start-CastlinkNativePanelWork'($source,$BindingFile,$scheduled);$state.pendingControl='';$state.notice=''
+      if($scheduled -cin @('Start','Stop','FlexEnable','FlexDisable','RoomCreate','RoomDelete')){
+        $state.control=$helpers.'Start-CastlinkNativePanelWork'($source,$BindingFile,$scheduled,$state.pendingRoomBody);$state.pendingRoomBody='';$state.pendingControl='';$state.notice=''
       }elseif($scheduled -ceq 'export'){
         $state.export=$helpers.'Start-CastlinkNativePanelWork'($source,$BindingFile,'export',$state.pendingExport);$state.pendingExport=''
       }elseif($scheduled -ceq 'snapshot'){
