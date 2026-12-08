@@ -1,7 +1,7 @@
 /** Volatile, bounded negotiation state. The server route must authorize every caller. */
 export type OutputActor = { role: "studio"|"guest"|"output"; identity:string; sid:string; scope:string; target?:string };
 type Mode = { studioSid:string; guestSid:string; expires:number; generation:string; revision:number; enabled:boolean; attempt?:string };
-export const guestFailureReasons = ["timeout","gather-timeout","answer-timeout","connect-timeout","media-timeout","ice","relay","stalled","negotiation","permission","signal-http","signal-auth"] as const;
+export const guestFailureReasons = ["timeout","gather-timeout","answer-timeout","connect-timeout","media-timeout","ice","relay","stalled","negotiation","permission","signal-http","signal-auth","playback"] as const;
 export type GuestFailureReason = typeof guestFailureReasons[number];
 export type HybridIceCandidate = {candidate:string;sdpMid:string|null;sdpMLineIndex:number|null;usernameFragment?:string|null};
 const MAX_CANDIDATES=64;

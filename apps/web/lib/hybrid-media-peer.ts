@@ -8,7 +8,7 @@ import { hybridVideoEncoding } from "./hybrid-video-profile";
 export type DirectMediaKind = "audio" | "video";
 export type DirectMediaTracks = Partial<Record<DirectMediaKind, MediaStreamTrack>>;
 export type DirectMediaStatus = "preparing" | "direct" | "fallback" | "closed";
-export type DirectMediaReason = "timeout" | "gather-timeout" | "answer-timeout" | "connect-timeout" | "media-timeout" | "signal-auth" | "signal-http" | "signal-mode" | "ice" | "relay" | "stalled" | "negotiation" | "permission";
+export type DirectMediaReason = "timeout" | "gather-timeout" | "answer-timeout" | "connect-timeout" | "media-timeout" | "signal-auth" | "signal-http" | "signal-mode" | "ice" | "relay" | "stalled" | "negotiation" | "permission" | "playback";
 export type DirectMediaOptions = {
   configuration: RTCConfiguration;
   /** Expected active incoming kinds; intentional off is not a failure. */
@@ -62,6 +62,7 @@ export class HybridMediaPeer {
   private previous: Sample["counts"] = {};
   private previousExpected = "";
   private stalled = 0;
+  private statsErrors=0;
   private readySamples = 0;
   private phase: "negotiation" | "gather" | "answer" | "connect" | "media" = "negotiation";
   private queue: Promise<unknown> = Promise.resolve();
@@ -204,6 +205,7 @@ export class HybridMediaPeer {
       if (!this.options.allowed()) { this.fail("permission"); return; }
       const report=await this.connection.getStats();
       if (this.terminal()) return;
+      this.statsErrors=0;
       const sample = readDirectMediaSample(report);
       try{this.options.onStats?.(report);}catch{/* Diagnostics must not affect transport. */}
       if (sample.relay) { this.fail("relay"); return; }
@@ -226,7 +228,7 @@ export class HybridMediaPeer {
         this.readySamples = 0;
         if (this.status === "direct" && !changed && ++this.stalled >= (this.options.stallSamples ?? 3)) { this.fail("stalled"); return; }
       }
-    } catch { if (!this.terminal()) this.fail("ice"); }
+    } catch { if (!this.terminal()&&++this.statsErrors>=3) this.fail("stalled"); }
     finally { this.schedule(); }
   }
   private dispose() {

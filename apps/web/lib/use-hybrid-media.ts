@@ -40,7 +40,7 @@ export function useHybridMedia(room: Room, authorized: boolean, scope:Scope) {
     update(identity,"preparing");
     const serverScope={studioId:latest.current.studioId,room:latest.current.roomName,token:()=>latest.current.token};
     const attempt=crypto.randomUUID();
-    let peerStop:HybridOutputController|undefined,heartbeat:ReturnType<typeof setInterval>|undefined;
+    let peerStop:HybridOutputController|undefined,heartbeat:ReturnType<typeof setInterval>|undefined,lastModeConfirmed=Date.now();
     const entry={stop:()=>{
       peerStop?.();clearInterval(heartbeat);
       void hybridOutputRequest(room,serverScope,identity,{action:"mode",enabled:false,revision:++revision.current}).catch(()=>{});
@@ -53,8 +53,11 @@ export function useHybridMedia(room: Room, authorized: boolean, scope:Scope) {
         const result=await hybridOutputRequest(room,serverScope,identity,{action:"mode",enabled:true,attempt,revision:++revision.current});
         if(!current())return;
         if(result.ok!==true){update(identity,"fallback",undefined,"signal-mode");return;}
+        lastModeConfirmed=Date.now();
         if(!peerStop)peerStop=startHybridOutputClient(room,serverScope,"studio",()=>identity,current,undefined,(...args)=>{if(current())update(...args);});
-      }catch(error){if(current())update(identity,"fallback",undefined,error instanceof HybridOutputHttpError&&error.status===403?"signal-auth":"signal-http");}
+      }catch(error){
+        if(current()&&(error instanceof HybridOutputHttpError&&error.status===403||Date.now()-lastModeConfirmed>=10000))update(identity,"fallback",undefined,error instanceof HybridOutputHttpError&&error.status===403?"signal-auth":"signal-http");
+      }
     };
     void refresh();heartbeat=setInterval(()=>void refresh(),4000);
   },[room,enabled,update]);
@@ -63,10 +66,14 @@ export function useHybridMedia(room: Room, authorized: boolean, scope:Scope) {
     const entry=controllers.current.get(identity);controllers.current.delete(identity);if(entry){clearTimeout(entry.timer);entry.stop();}
     update(identity,"fallback");
   },[update]);
+  const playbackFailed=useCallback((identity:string)=>{
+    if(latest.current.role==="guest")guestController.current?.reject(identity,"playback");
+    update(identity,"fallback",undefined,"playback");
+  },[update]);
   const activeViews=enabled&&authorized?views:emptyHybridViews;
   const selectedAudio=Object.fromEntries(Object.entries(audioReady).filter(([identity,ready])=>ready&&activeViews[identity]?.state==="direct"));
   const fail=useCallback((identity:string,reason:DirectMediaReason)=>update(identity,"fallback",undefined,reason),[update]);
-  return {enabled:enabled&&authorized,views:activeViews,selectedAudio,onAudioSelected,start,stop,fail};
+  return {enabled:enabled&&authorized,views:activeViews,selectedAudio,onAudioSelected,start,stop,fail,playbackFailed};
 }
 
 export function hybridFailureMessage(reason?:DirectMediaReason):string {
@@ -81,6 +88,7 @@ export function hybridFailureMessage(reason?:DirectMediaReason):string {
     case "ice": return "ICE: соединение потеряно";
     case "relay": return "Прямой маршрут недоступен (TURN)";
     case "stalled": return "Остановилось декодирование";
+    case "playback": return "Ошибка воспроизведения прямого потока";
     case "permission": return "Источник или права изменились";
     case "negotiation": return "Не удалось согласовать соединение";
     case "timeout": return "Истекло время подготовки";

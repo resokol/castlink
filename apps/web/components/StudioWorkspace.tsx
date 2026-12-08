@@ -1638,7 +1638,7 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
           finally { setClaimBusy(false); }
         }}>{t("Принять управление")}</button>}{translateWorkspaceMessage(t, status)}</div>
       </div>
-      <RoomContext.Provider value={room}><ConferenceAudioRenderer studioOnly={false} noGuestAudio={studioOnly} directAudio={hybrid.selectedAudio} />{hybrid.enabled && <HybridAudio views={hybrid.views} preferences={monitoring.preferences} output={returnOutputDevice} selected={hybrid.selectedAudio} onSelected={hybrid.onAudioSelected} onFailure={hybrid.stop} />}</RoomContext.Provider>
+      <RoomContext.Provider value={room}><ConferenceAudioRenderer studioOnly={false} noGuestAudio={studioOnly} directAudio={hybrid.selectedAudio} />{hybrid.enabled && <HybridAudio views={hybrid.views} preferences={monitoring.preferences} output={returnOutputDevice} selected={hybrid.selectedAudio} onSelected={hybrid.onAudioSelected} onFailure={hybrid.playbackFailed} />}</RoomContext.Provider>
       <StaffChatPanel chat={staffChat} visible={activeTab === "chat"} onClose={() => setActiveTab("studio")} />
       {activeTab === "multiview" && <MultiviewEditor key={`${studioId}:${roomName}`} room={room} studioId={studioId} roomName={roomName} viewAccess={viewAccess} onClose={() => setActiveTab("studio")} />}
       {activeTab === "creation-password" && <RoomCreationPasswordSettings key={`${studioId}:${roomName}`} studioId={studioId} roomName={roomName} access={creationPasswordAccess} onConfigured={creationPasswordAccess.markConfigured} />}
@@ -1841,7 +1841,7 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
           screenShareCopied={copied === `${g.identity}:screen`}
           receiveBitrate={receiveFor(g.identity)}
           preference={monitoring.preferences[g.identity]}
-          preview={<GuestPreview hybridView={hybrid.views[g.identity]} hybridStop={hybrid.stop} room={room} identity={g.identity} name={g.name} preference={monitoring.preferences[g.identity]} onChange={patch => monitoring.change(g.identity, patch)} />}
+          preview={<GuestPreview hybridView={hybrid.views[g.identity]} hybridStop={hybrid.playbackFailed} room={room} identity={g.identity} name={g.name} preference={monitoring.preferences[g.identity]} onChange={patch => monitoring.change(g.identity, patch)} />}
           meter={<GuestAudioMeter compact={activeTab === "studio"} track={g.microphoneTrack} />}
           onCopy={() => { void navigator.clipboard.writeText(outputUrl(g.identity)).then(() => { setCopied(g.identity); setTimeout(() => setCopied(undefined), 1200); }); }}
           onCopyScreenShare={() => { void navigator.clipboard.writeText(outputUrl(g.identity, "screen")).then(() => { setCopied(`${g.identity}:screen`); setTimeout(() => setCopied(undefined), 1200); }); }}

@@ -18,6 +18,20 @@ class RuntimeTest(unittest.TestCase):
     def fresh(self, folder, address='192.168.1.23', media='192.168.1.23', **kw):
         return runtime.init_state(folder, address, media, RELEASE, HASH, **kw)
 
+    def test_stopped_livekit_failed_unit_requires_no_processes(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        active={name:'inactive' for name in runtime.SERVICES}
+        active['castlink-livekit']='failed'
+        with patch.object(runtime.subprocess,'run',return_value=SimpleNamespace(stdout='MainPID=0\nControlPID=0\n',returncode=0)):
+            self.assertTrue(runtime.owned_services_stopped(active,'disabled'))
+            self.assertFalse(runtime.owned_services_stopped(active,'enabled'))
+        with patch.object(runtime.subprocess,'run',return_value=SimpleNamespace(stdout='MainPID=123\nControlPID=0\n',returncode=0)):
+            self.assertFalse(runtime.owned_services_stopped(active,'disabled'))
+        service=(ROOT/'infrastructure/server-wsl/castlink-livekit.service').read_text()
+        self.assertIn('ExecStop=-/bin/kill -s TERM $MAINPID',service)
+        self.assertIn('TimeoutStopSec=20',service)
+
     def test_flexfec_offline_toggle_preserves_other_configuration(self):
         from unittest.mock import patch
         from types import SimpleNamespace

@@ -9,6 +9,11 @@ Type=simple
 User=castlink-livekit
 Group=castlink-livekit
 ExecStart=/usr/local/bin/livekit-server --config /etc/castlink-server/livekit.json
+# LiveKit v1.13.11 drains on first TERM; the second requests its own forced
+# graceful shutdown. systemd sends that second TERM after ExecStop exits.
+ExecStop=-/bin/kill -s TERM $MAINPID
+ExecStop=/bin/sleep 3
+TimeoutStopSec=20
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes

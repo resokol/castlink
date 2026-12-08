@@ -165,7 +165,7 @@ function Invoke-CastlinkNativeFlex($Binding,[ValidateSet('flexfec-status','flexf
     $distro='CastLink-Server-'+$Binding.installationId.Substring(0,12)
     $info=New-Object Diagnostics.ProcessStartInfo
     $info.FileName=Join-Path $env:WINDIR 'System32/wsl.exe'
-    $info.Arguments="-d $distro -- /usr/local/bin/castlink-server $Action"
+    $info.Arguments="-d $distro --user root -- /usr/local/bin/castlink-server $Action"
     $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
     $process=New-Object Diagnostics.Process;$process.StartInfo=$info
     try{

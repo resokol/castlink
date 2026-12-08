@@ -31,14 +31,14 @@ function publicationTracks(room:Room):DirectMediaTracks{
   }
   return tracks;
 }
-export type HybridOutputController = (()=>void)&{reject:(identity?:string)=>void};
+export type HybridOutputController = (()=>void)&{reject:(identity?:string,reason?:DirectMediaReason)=>void};
 export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"guest"|"output"|"studio",guestIdentity:()=>string,authorized:()=>boolean,onStream?:(stream?:MediaStream)=>void,onMonitor?:(identity:string,state:DirectMediaStatus,stream?:MediaStream,reason?:DirectMediaReason)=>void,diagnostics?:()=>TransportSnapshot):HybridOutputController{
   if(!hybridExperimentEnabled(location.hostname))return Object.assign(()=>{},{reject:()=>{}});
   const abort=new AbortController(),peers=new Map<string,{peer:HybridMediaPeer;accepted:boolean;tracks:DirectMediaTracks;sourceSid:string;outputSid:string;localIce:RTCIceCandidateInit[];sentIce:number;remoteIce:number;descriptionSent:boolean}>(),seen=new Set<string>();
   let timer:ReturnType<typeof setTimeout>|undefined,lastConfirmed=0,lastDiagnostic=0;
   const request=(body:Record<string,unknown>)=>hybridOutputRequest(room,scope,guestIdentity(),body,abort.signal);
   const close=(id:string,reason?:DirectMediaReason)=>{const s=peers.get(id);if(!s)return;peers.delete(id);s.peer.close();if(role!=="guest")clearDirectStats(room,guestIdentity());if(role==="output")onStream?.();if(role==="studio"&&!abort.signal.aborted)onMonitor?.(guestIdentity(),"fallback",undefined,reason);if(role==="guest"&&reason&&!abort.signal.aborted)void request({action:"failure",id,reason}).catch(()=>{});if(role==="guest"&&s.outputSid===room.remoteParticipants.get("studio-panel-main")?.sid)onMonitor?.("studio-panel-main","fallback",undefined,reason);};
-  const clear=()=>{for(const id of peers.keys())close(id);};
+  const clear=(reason?:DirectMediaReason)=>{for(const id of peers.keys())close(id,reason);};
   const allowed=()=>!abort.signal.aborted&&authorized()&&room.state==="connected";
 
   async function poll(){
@@ -68,7 +68,13 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
           }
           if(current.descriptionSent&&current.sentIce<current.localIce.length){
             const batch=current.localIce.slice(current.sentIce,current.sentIce+8);
-            await request({action:"candidates",id:session.id,candidates:batch});current.sentIce+=batch.length;
+            try{
+              await request({action:"candidates",id:session.id,candidates:batch});current.sentIce+=batch.length;
+            }catch(error){
+              // An expired/failed receiver negotiation must not tear down unrelated peers.
+              if(error instanceof HybridOutputHttpError&&error.status===403)close(session.id,"signal-auth");
+              // Transient upload failures retry the idempotent candidate batch at the next poll.
+            }
           }
           continue;
         }
@@ -101,11 +107,19 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
           if(role==="studio"){onMonitor?.(guestIdentity(),"fallback",undefined,"negotiation");return;}
         }
       }
-    }catch(error){clear();if(role==="studio")onMonitor?.(guestIdentity(),"fallback",undefined,error instanceof HybridOutputHttpError&&error.status===403?"signal-auth":"signal-http");}
+    }catch(error){
+      // Revoke immediately on authority denial; a brief network error does not
+      // discard a healthy peer. The existing six-second confirmed lease still fences it.
+      if(error instanceof HybridOutputHttpError&&error.status===403){
+        clear("signal-auth");if(role==="studio")onMonitor?.(guestIdentity(),"fallback",undefined,"signal-auth");
+      }else if(Date.now()-lastConfirmed>=6000&&peers.size){
+        clear("signal-http");if(role==="studio")onMonitor?.(guestIdentity(),"fallback",undefined,"signal-http");
+      }
+    }
     finally{if(!abort.signal.aborted)timer=setTimeout(()=>void poll(),1000);}
   }
   void poll();
-  return Object.assign(()=>{abort.abort();clearTimeout(timer);clear();},{reject:(identity?:string)=>{
-    for(const [id,entry] of peers)if(role!=="guest"||room.remoteParticipants.get(identity||"studio-panel-main")?.sid===entry.outputSid)close(id,"permission");
+  return Object.assign(()=>{abort.abort();clearTimeout(timer);clear();},{reject:(identity?:string,reason:DirectMediaReason="permission")=>{
+    for(const [id,entry] of peers)if(role!=="guest"||room.remoteParticipants.get(identity||"studio-panel-main")?.sid===entry.outputSid)close(id,reason);
   }});
 }

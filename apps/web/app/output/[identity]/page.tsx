@@ -72,7 +72,7 @@ export default function OutputPage() {
     let stopTelemetry: (() => void) | undefined;
     const bindings = createOutputTrackBindings(() => videoRef.current, () => audioRef.current);
     let stopDirect:HybridOutputController|undefined;let selectedRoute={video:false,audio:false};
-    const direct=sourceMode==="camera"&&hybridExperimentEnabled(window.location?.hostname)?createHybridOutputPlayback(()=>directVideoRef.current,()=>directAudioRef.current,()=>videoRef.current,active=>bindings.setDirectAudio(active),()=>{stopDirect?.reject();},route=>{selectedRoute={video:route.video==="P2P",audio:route.audio==="P2P"};if(!disposed)setTransport(route);}):undefined;
+    const direct=sourceMode==="camera"&&hybridExperimentEnabled(window.location?.hostname)?createHybridOutputPlayback(()=>directVideoRef.current,()=>directAudioRef.current,()=>videoRef.current,active=>bindings.setDirectAudio(active),()=>{stopDirect?.reject(undefined,"playback");},route=>{selectedRoute={video:route.video==="P2P",audio:route.audio==="P2P"};if(!disposed)setTransport(route);}):undefined;
     const clearFeed = () => { direct?.clear();bindings.clear(); setStatus(""); setAudioStatus(""); };
     const resumePlayback = (reset = false, reason: "paused" | "manual" | "room-reconnected" = "paused") => {
       if (!canPlay()) return;

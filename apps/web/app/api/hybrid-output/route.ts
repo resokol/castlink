@@ -16,9 +16,10 @@ const denied=(reason:string,status=403)=>{
 };
 export async function POST(request:NextRequest){
   if(process.env.NEXT_PUBLIC_CASTLINK_NODE2_P2P!=="1"||request.headers.get("host")?.toLowerCase()!=="node2.castlink.ru"||!sameOrigin(request))return denied("origin");
+  let stage="request";
   try{
     const raw=await request.text();if(raw.length>18000)return denied("size",413);
-    const body=JSON.parse(raw);const studioId=validateStudioId(body.studioId),room=body.room,guest=body.guest;
+    const body=JSON.parse(raw);if(["mode","poll","signal","candidates","failure","diagnostics"].includes(body.action))stage=body.action;const studioId=validateStudioId(body.studioId),room=body.room,guest=body.guest;
     if(!validStudioRoom(room)||typeof guest!=="string"||!/^guest-[A-Za-z0-9_-]{1,128}$/.test(guest))return denied("request",400);
     const scope={studioId,room},mediaRoom=mediaRoomName(studioId,room);
     const principal=await remotePcPrincipal(request,scope),reader=principal?null:await remotePcReader(request,scope);
@@ -54,5 +55,5 @@ export async function POST(request:NextRequest){
       hybridOutputState.signal(actor,guest,target.sid,studio.sid,body.id,body.kind,body.sdp);return response({ok:true});
     }
     return denied("action");
-  }catch{return denied("negotiation");}
+  }catch{return denied("negotiation-"+stage);}
 }

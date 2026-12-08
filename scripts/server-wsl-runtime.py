@@ -557,13 +557,26 @@ def preflight_ports():
         for listener in held: listener.close()
 
 
+def owned_services_stopped(active, target):
+    if target != 'disabled': return False
+    for name, value in active.items():
+        if value == 'inactive': continue
+        # An earlier LiveKit stop may have timed out and left a failed unit.
+        # Require the owned unit to have no main/control process before allowing settings.
+        if name != 'castlink-livekit' or value != 'failed': return False
+        result = subprocess.run(['/usr/bin/systemctl','show',name,'--property=MainPID','--property=ControlPID'],text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10)
+        fields = dict(line.split('=',1) for line in result.stdout.splitlines() if '=' in line)
+        if result.returncode != 0 or fields.get('MainPID') != '0' or fields.get('ControlPID') != '0': return False
+    return True
+
+
 def runtime_status(state):
     active = {}
     for name in SERVICES:
         result = subprocess.run(['/usr/bin/systemctl', 'is-active', name], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
         active[name] = result.stdout.strip()
     target = subprocess.run(['/usr/bin/systemctl', 'is-enabled', 'castlink-server.target'], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
-    stopped = target.stdout.strip() == 'disabled' and all(value == 'inactive' for value in active.values())
+    stopped = owned_services_stopped(active, target.stdout.strip())
     verified = False
     if all(active[name] == 'active' for name in SERVICES):
         try: health(state); verified = True
@@ -577,7 +590,8 @@ def runtime_status(state):
 def flexfec_settings(state, enabled=None):
     # Queries are read-only. Mutations are refused unless the owned runtime is fully stopped.
     target = subprocess.run(['/usr/bin/systemctl','is-enabled','castlink-server.target'],text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10)
-    stopped = target.stdout.strip() == 'disabled' and all(subprocess.run(['/usr/bin/systemctl','is-active',name],text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10).stdout.strip() == 'inactive' for name in SERVICES)
+    active={name:subprocess.run(['/usr/bin/systemctl','is-active',name],text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10).stdout.strip() for name in SERVICES}
+    stopped = owned_services_stopped(active,target.stdout.strip())
     if enabled is None:
         return {'enabled': state.get('flexfecUpstreamEnabled', False), 'canChange': stopped}
     if not stopped: raise ValueError('Stop CastLink before changing FlexFEC; active media was not interrupted')
