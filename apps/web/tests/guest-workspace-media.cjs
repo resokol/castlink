@@ -333,7 +333,7 @@ function settings(room,patch,overrides={},sender=undefined){const now=Date.now()
   try {
     recoveryRoom.state='disconnected';recoveryRoom.emit(RoomEvent.Disconnected,sdk.DisconnectReason.CONNECTION_TIMEOUT);
     assert.equal(typeof retryTimer,'function');recoveryRoom.emit(RoomEvent.Disconnected,sdk.DisconnectReason.DUPLICATE_IDENTITY);assert.equal(retryTimer,undefined,'duplicate identity cancels pending automatic join');
-    recoveryRoom.emit(RoomEvent.Disconnected,sdk.DisconnectReason.CONNECTION_TIMEOUT);assert.equal(typeof retryTimer,'function');retryTimer();assert.equal(retryCount,1);
+    recoveryRoom.emit(RoomEvent.SignalReconnecting);recoveryRoom.emit(RoomEvent.Disconnected);assert.equal(typeof retryTimer,'function','SDK exhaustion emits no explicit reason');retryTimer();assert.equal(retryCount,1);
     retryTimer=undefined;recoveryRoom.emit(RoomEvent.Disconnected,sdk.DisconnectReason.CONNECTION_TIMEOUT);assert.equal(retryTimer,undefined,'cooldown prevents repeated reconnect loops');
   } finally {global.setTimeout=realTimeout;global.clearTimeout=realClear;recoveryConnector.unmount();await settle();}
   const raceRoom=new Room(),raceConnector=renderer(RoomConnector);

@@ -611,7 +611,7 @@ function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBus
     let participantRemoved = false;
     let recoveredTimer: ReturnType<typeof setTimeout> | undefined;
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
-    let connectedAt = 0;
+    let connectedAt = 0, sdkWasRecovering = false;
     onConnectionStatus(current => nextRecoveryStatus(current, "connect-start"));
     const disconnected = (reason?: DisconnectReason) => {
       if (!active || manuallyStopped.current) return;
@@ -624,7 +624,8 @@ function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBus
       }
       if (joining) return;
       setConnected(false);
-      const delay = guestAutoRecoveryDelay(reason === undefined ? undefined : DisconnectReason[reason]);
+      const delay = guestAutoRecoveryDelay(reason === undefined ? undefined : DisconnectReason[reason], Math.random, sdkWasRecovering);
+      sdkWasRecovering = false;
       if (recoveryTimer) { if (delay !== undefined) return; clearTimeout(recoveryTimer); recoveryTimer = undefined; }
       if (delay !== undefined && connectedAt && Date.now() - lastAutoRecovery.current >= 60_000) {
         onConnectionStatus(current => nextRecoveryStatus(current, "reconnecting"));
@@ -639,12 +640,12 @@ function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBus
       onConnectionStatus(current => nextRecoveryStatus(current, "failed", "Соединение завершилось после попыток восстановления. Можно подключиться снова без обновления страницы."));
     };
     const reconnecting = () => {
-      if (active) { setConnected(false); onConnectionStatus(current => nextRecoveryStatus(current, "reconnecting")); }
+      if (active) { sdkWasRecovering = true; setConnected(false); onConnectionStatus(current => nextRecoveryStatus(current, "reconnecting")); }
     };
     const reconnected = () => {
       if (!active) return;
       if (recoveryTimer) { clearTimeout(recoveryTimer); recoveryTimer = undefined; }
-      connectedAt = Date.now();
+      connectedAt = Date.now(); sdkWasRecovering = false;
       setConnected(true);
       onConnectionStatus(current => nextRecoveryStatus(current, "reconnected"));
       settingsCallbacks.current.onConnectedSettings?.(joinedRoute.current.selected, joinedRoute.current.active, attempt);
@@ -678,6 +679,7 @@ function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBus
     };
     room.on(RoomEvent.Disconnected, disconnected);
     room.on(RoomEvent.Reconnecting, reconnecting);
+    room.on(RoomEvent.SignalReconnecting, reconnecting);
     room.on(RoomEvent.Reconnected, reconnected);
     let stopTelemetry: (() => void) | undefined;
     const stopVideoRecovery = watchStudioVideo(room, identity => videoEnabledRef.current(identity));
@@ -757,7 +759,7 @@ function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBus
       return connectionTasks.current.catch(() => undefined);
     };
     if (stopSessionRef) stopSessionRef.current = stopSession;
-    return () => { if (stopSessionRef?.current === stopSession) stopSessionRef.current = undefined; active = false; mediaGeneration.current++; window.clearTimeout(connectTimer); if (recoveredTimer) clearTimeout(recoveredTimer); if (recoveryTimer) clearTimeout(recoveryTimer); stopVideoRecovery(); room.off(RoomEvent.Disconnected, disconnected); room.off(RoomEvent.Reconnecting, reconnecting); room.off(RoomEvent.Reconnected, reconnected); stopTelemetry?.(); room.off(RoomEvent.ParticipantConnected, refreshRemotes); room.off(RoomEvent.ParticipantDisconnected, refreshRemotes); room.off(RoomEvent.TrackSubscribed, refreshRemotes); if (started) connectionTasks.current = connectionTasks.current.catch(() => undefined).then(() => enqueueGuestMicrophoneTask(room, async () => { await room.disconnect(); })); };
+    return () => { if (stopSessionRef?.current === stopSession) stopSessionRef.current = undefined; active = false; mediaGeneration.current++; window.clearTimeout(connectTimer); if (recoveredTimer) clearTimeout(recoveredTimer); if (recoveryTimer) clearTimeout(recoveryTimer); stopVideoRecovery(); room.off(RoomEvent.Disconnected, disconnected); room.off(RoomEvent.Reconnecting, reconnecting); room.off(RoomEvent.SignalReconnecting, reconnecting); room.off(RoomEvent.Reconnected, reconnected); stopTelemetry?.(); room.off(RoomEvent.ParticipantConnected, refreshRemotes); room.off(RoomEvent.ParticipantDisconnected, refreshRemotes); room.off(RoomEvent.TrackSubscribed, refreshRemotes); if (started) connectionTasks.current = connectionTasks.current.catch(() => undefined).then(() => enqueueGuestMicrophoneTask(room, async () => { await room.disconnect(); })); };
   }, [room, token, attempt, connectionRoutes, choicesRef, mediaGeneration, onConnectionStatus, onRemoteChange, onRemoved]);
   useEffect(() => {
     if (!connected || room.state !== "connected") return;

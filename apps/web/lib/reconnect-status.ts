@@ -41,7 +41,8 @@ export function recoveryBadge(phase: RecoveryPhase) {
 
 // Full joins after SDK recovery has been exhausted are deliberately limited to
 // transport failures. Never compete with another browser or undo removal/leave.
-export function guestAutoRecoveryDelay(reason: string | undefined, random = Math.random): number | undefined {
+export function guestAutoRecoveryDelay(reason: string | undefined, random = Math.random, sdkWasRecovering = false): number | undefined {
+  if ((reason === undefined || reason === "UNKNOWN_REASON") && sdkWasRecovering) return 2000 + Math.floor(random() * 1500);
   if (!reason || !["STATE_MISMATCH", "SIGNAL_CLOSE", "CONNECTION_TIMEOUT", "MEDIA_FAILURE", "JOIN_FAILURE"].includes(reason)) return undefined;
   return 2000 + Math.floor(random() * 1500);
 }
