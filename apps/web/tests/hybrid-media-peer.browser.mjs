@@ -9,9 +9,12 @@ import assert from 'node:assert/strict';
 const source = stripTypeScriptTypes(await readFile(new URL('../lib/hybrid-media-peer.ts', import.meta.url), 'utf8')).replace('./hybrid-video-profile','/profile.js');
 const profileSource=stripTypeScriptTypes(await readFile(new URL('../lib/hybrid-video-profile.ts',import.meta.url),'utf8'));
 const trickle = process.env.CASTLINK_TEST_TRICKLE === '1';
+const stun=process.env.CASTLINK_TEST_STUN==='1';
+const hold=Math.max(0,Math.min(90000,Number(process.env.CASTLINK_TEST_HOLD_MS)||0));
 const diagnostics=stripTypeScriptTypes(await readFile(new URL('../lib/transport-diagnostics.ts',import.meta.url),'utf8'));
 const scenario = `
 const trickle = ${JSON.stringify(trickle)};
+const stun=${JSON.stringify(stun)},hold=${JSON.stringify(hold)};
 import { HybridMediaPeer } from '/peer.js';
 import { directSampler } from '/diagnostics.js';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -32,7 +35,7 @@ function source(freq,width=320,height=180) {
 }
 function endpoint(expected, name, profile={}) {
   const states=[], candidates=[];
-  const peer=new HybridMediaPeer({configuration:{iceServers:[],bundlePolicy:'max-bundle'},...(trickle?{onIceCandidate:c=>candidates.push(c)}:{}),...profile,expected:()=>expected,allowed:()=>true,timeoutMs:18000,sampleMs:500,stallSamples:4,onStatus:(...s)=>states.push(s)});
+  const peer=new HybridMediaPeer({configuration:{iceServers:stun?[{urls:'stun:turn.node2.castlink.ru:3478'}]:[],bundlePolicy:'max-bundle'},...(trickle?{onIceCandidate:c=>candidates.push(c)}:{}),...profile,expected:()=>expected,allowed:()=>true,timeoutMs:18000,sampleMs:500,stallSamples:4,onStatus:(...s)=>states.push(s)});
   peers.push(peer);
   const video=document.createElement('video');video.muted=true;video.autoplay=true;video.srcObject=peer.stream;document.body.append(video);
   return {peer,states,video,name,candidates};
@@ -104,7 +107,12 @@ try {
   check(dimensions.preview[0]<=640&&dimensions.preview[1]<=360,'preview not reduced '+JSON.stringify(dimensions));
   check(dimensions.full[0]===1920&&dimensions.full[1]===1080,'output quality changed '+JSON.stringify(dimensions));
   check(dimensions.source[0]===1920&&dimensions.source[1]===1080,'capture changed '+JSON.stringify(dimensions));
-  window.result={pass:true,dimensions,before,after,scope:'real local WebRTC parallel pairs; no LiveKit or production',trickle,diagnostic,timestamp};
+  if(hold){
+    const watched=[preview[1],full[1]],initial=await Promise.all(watched.map(measure));
+    for(let elapsed=0;elapsed<hold;elapsed+=5000){await sleep(Math.min(5000,hold-elapsed));check(watched.every(e=>e.states.at(-1)?.[0]==='direct'&&e.peer.connection.connectionState==='connected'),'sustained direct failed '+JSON.stringify(watched.map(e=>({name:e.name,states:e.states,ice:e.peer.connection.iceConnectionState,connection:e.peer.connection.connectionState}))));}
+    const end=await Promise.all(watched.map(measure));check(end.every((m,i)=>m.video>initial[i].video&&m.audio>initial[i].audio),'sustained decoding stalled');
+  }
+  window.result={pass:true,hold,stun,dimensions,before,after,scope:'real local WebRTC parallel pairs; no LiveKit or production',trickle,diagnostic,timestamp};
 } catch(e){window.result={pass:false,error:String(e)};}
 finally { peers.forEach(p=>p.close());cleanup.forEach(f=>f());await context.close(); await fetch('/result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(window.result)}); }
 `;
@@ -129,7 +137,7 @@ try{
   proc=spawn(browser,['--headless','--no-first-run','--no-default-browser-check','--autoplay-policy=no-user-gesture-required','--user-data-dir='+profile,url],{stdio:['ignore','ignore','pipe']});
   let stderr='';proc.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-4000);});
   const exit=new Promise((_,reject)=>{proc.once('error',reject);proc.once('exit',code=>reject(Error('Browser exited '+code+' '+stderr)));});
-  const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Browser probe timed out '+stderr)),65000);});
+  const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Browser probe timed out '+stderr)),65000+hold);});
   const result=await Promise.race([resultPromise,exit,timeout]);
   console.log(JSON.stringify(result));assert.equal(result.pass,true,result.error);
 }finally{
