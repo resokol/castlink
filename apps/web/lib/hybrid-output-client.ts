@@ -58,11 +58,15 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
           continue;
         }
         if(seen.has(session.id)||seen.size>=4096||role!=="guest"&&!session.offer)continue;
-        seen.add(session.id);
-        const tracks=role==="output"?{}:publicationTracks(room);
         const localSid=room.localParticipant.sid;
         const remoteIdentity=role==="guest"?session.outputIdentity:guestIdentity();
         const remoteSid=role==="guest"?session.outputSid:session.guestSid;
+        // HTTP can observe a new LiveKit participant before the browser roster.
+        // Do not consume this negotiation until both exact SIDs are visible.
+        if(localSid!==(role==="guest"?session.guestSid:session.outputSid)||room.remoteParticipants.get(remoteIdentity)?.sid!==remoteSid)continue;
+        seen.add(session.id);
+        try {
+        const tracks=role==="output"?{}:publicationTracks(room);
         const monitor=role==="studio"||role==="guest"&&remoteIdentity==="studio-panel-main";
         const expected=():DirectMediaKind[]=>role==="guest"&&!monitor?[]:kinds.filter(kind=>{const p=room.remoteParticipants.get(remoteIdentity)?.getTrackPublication(sources[kind]);return !!p&&!p.isMuted;});
         const sourceSignature=()=>JSON.stringify(expected().map(kind=>[kind,room.remoteParticipants.get(remoteIdentity)?.getTrackPublication(sources[kind])?.trackSid]));
@@ -72,6 +76,10 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
         if(monitor)onMonitor?.(remoteIdentity,"preparing");
         const negotiation=role==="guest"?peer.offer(tracks):peer.answer({type:"offer",sdp:session.offer},tracks);
         void negotiation.then(desc=>{if(peers.has(session.id))return request({action:"signal",id:session.id,kind:role==="guest"?"offer":"answer",sdp:desc.sdp});}).catch(error=>close(session.id,error instanceof HybridOutputHttpError?error.status===403?"signal-auth":"signal-http":"negotiation"));
+        } catch {
+          if(role==="guest")void request({action:"failure",id:session.id,reason:"negotiation"}).catch(()=>{});
+          if(role==="studio"){onMonitor?.(guestIdentity(),"fallback",undefined,"negotiation");return;}
+        }
       }
     }catch(error){clear();if(role==="studio")onMonitor?.(guestIdentity(),"fallback",undefined,error instanceof HybridOutputHttpError&&error.status===403?"signal-auth":"signal-http");}
     finally{if(!abort.signal.aborted)timer=setTimeout(()=>void poll(),1000);}
