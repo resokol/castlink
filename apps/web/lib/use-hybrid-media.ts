@@ -49,7 +49,8 @@ export function useHybridMedia(room: Room, authorized: boolean, scope:Scope) {
   },[update]);
   const activeViews=enabled&&authorized?views:emptyHybridViews;
   const selectedAudio=Object.fromEntries(Object.entries(audioReady).filter(([identity,ready])=>ready&&activeViews[identity]?.state==="direct"));
-  return {enabled:enabled&&authorized,views:activeViews,selectedAudio,onAudioSelected,start,stop};
+  const fail=useCallback((identity:string,reason:DirectMediaReason)=>update(identity,"fallback",undefined,reason),[update]);
+  return {enabled:enabled&&authorized,views:activeViews,selectedAudio,onAudioSelected,start,stop,fail};
 }
 
 export function hybridFailureMessage(reason?:DirectMediaReason):string {
@@ -57,6 +58,9 @@ export function hybridFailureMessage(reason?:DirectMediaReason):string {
     case "gather-timeout": return "ICE: не завершён сбор кандидатов";
     case "answer-timeout": return "Сигналинг: нет ответа второго участника";
     case "connect-timeout": return "ICE/DTLS: прямой маршрут не установился";
+    case "signal-auth": return "HTTPS сигналинг: отказ в авторизации (403)";
+    case "signal-http": return "HTTPS сигналинг: запрос не выполнен";
+    case "signal-mode": return "Сервер не подтвердил режим P2P";
     case "media-timeout": return "Соединение есть, нет подтверждённого декодирования";
     case "ice": return "ICE: соединение потеряно";
     case "relay": return "Прямой маршрут недоступен (TURN)";

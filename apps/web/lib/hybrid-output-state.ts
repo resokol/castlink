@@ -1,7 +1,9 @@
 /** Volatile, bounded negotiation state. The server route must authorize every caller. */
 export type OutputActor = { role: "studio"|"guest"|"output"; identity:string; sid:string; scope:string; target?:string };
 type Mode = { studioSid:string; guestSid:string; expires:number; generation:string; revision:number; enabled:boolean };
-type Session = { id:string; generation:string; guestSid:string; outputSid:string; outputIdentity:string; offer?:string; answer?:string; expires:number };
+export const guestFailureReasons = ["timeout","gather-timeout","answer-timeout","connect-timeout","media-timeout","ice","relay","stalled","negotiation","permission","signal-http","signal-auth"] as const;
+export type GuestFailureReason = typeof guestFailureReasons[number];
+type Session = { id:string; generation:string; guestSid:string; outputSid:string; outputIdentity:string; offer?:string; answer?:string; failure?:GuestFailureReason; expires:number };
 const TTL=15_000;
 export class HybridOutputState {
   private modes = new Map<string,Mode>();
@@ -35,6 +37,19 @@ export class HybridOutputState {
       s.expires=now+TTL;result.push({...s});
     }
     return result;
+  }
+  modeStatus(scope:string,guest:string,guestSid:string,studioSid:string,now=Date.now()){
+    this.prune(now);
+    const mode=this.modes.get(this.key(scope,guest));
+    return mode?.enabled&&mode.guestSid===guestSid&&mode.studioSid===studioSid?"enabled":"disabled";
+  }
+  guestFailure(actor:OutputActor,guest:string,guestSid:string,studioSid:string,id:string,reason:GuestFailureReason,now=Date.now()){
+    this.prune(now);
+    const mode=this.modes.get(this.key(actor.scope,guest));
+    if(actor.role!=="guest"||actor.identity!==guest||actor.sid!==guestSid||!mode?.enabled||mode.guestSid!==guestSid||mode.studioSid!==studioSid||!guestFailureReasons.includes(reason))throw Error("Forbidden");
+    const session=[...this.sessions.entries()].find(([k,s])=>k===this.sessionKey(actor.scope,guest,s.outputSid)&&s.id===id&&s.generation===mode.generation)?.[1];
+    if(!session)throw Error("Expired");
+    session.failure=reason;
   }
   signal(actor:OutputActor,guest:string,guestSid:string,studioSid:string,id:string,kind:"offer"|"answer",sdp:string,now=Date.now()){
     this.prune(now);

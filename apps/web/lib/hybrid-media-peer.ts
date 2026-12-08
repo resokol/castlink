@@ -7,7 +7,7 @@
 export type DirectMediaKind = "audio" | "video";
 export type DirectMediaTracks = Partial<Record<DirectMediaKind, MediaStreamTrack>>;
 export type DirectMediaStatus = "preparing" | "direct" | "fallback" | "closed";
-export type DirectMediaReason = "timeout" | "gather-timeout" | "answer-timeout" | "connect-timeout" | "media-timeout" | "ice" | "relay" | "stalled" | "negotiation" | "permission";
+export type DirectMediaReason = "timeout" | "gather-timeout" | "answer-timeout" | "connect-timeout" | "media-timeout" | "signal-auth" | "signal-http" | "signal-mode" | "ice" | "relay" | "stalled" | "negotiation" | "permission";
 export type DirectMediaOptions = {
   configuration: RTCConfiguration;
   /** Expected active incoming kinds; intentional off is not a failure. */
