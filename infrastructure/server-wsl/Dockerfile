@@ -31,6 +31,7 @@ COPY --from=livekit /livekit-server /usr/local/bin/livekit-server
 COPY --from=caddy /usr/bin/caddy /usr/local/bin/caddy
 COPY --chmod=0755 scripts/server-wsl-runtime.py /usr/local/bin/castlink-server
 COPY --chmod=0755 scripts/server-wsl-maintenance.py /usr/local/bin/castlink-server-maintenance
+COPY --chmod=0644 scripts/node2-observation.py /opt/castlink/node2-observation.py
 COPY --chmod=0644 infrastructure/server-wsl/*.service infrastructure/server-wsl/*.target /etc/systemd/system/
 COPY --chmod=0644 infrastructure/server-wsl/castlink.sysusers /usr/lib/sysusers.d/castlink.conf
 COPY --chmod=0644 infrastructure/server-wsl/health.mjs infrastructure/server-wsl/setup-web.mjs infrastructure/server-wsl/castlink-private-ports.nft /usr/lib/castlink-server/
