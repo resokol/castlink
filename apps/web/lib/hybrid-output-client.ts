@@ -6,7 +6,7 @@ import { guestVideoBitrate } from "./video-quality";
 import { hybridExperimentEnabled } from "./hybrid-feature";
 
 export type HybridOutputScope={studioId:string;room:string;token:()=>string|undefined};
-type Negotiation={id:string;guestSid:string;outputSid:string;outputIdentity:string;offer?:string;answer?:string;failure?:DirectMediaReason};
+type Negotiation={id:string;guestSid:string;outputSid:string;outputIdentity:string;offer?:string;answer?:string;failure?:DirectMediaReason;guestCandidates?:RTCIceCandidateInit[];outputCandidates?:RTCIceCandidateInit[]};
 export class HybridOutputHttpError extends Error { constructor(readonly status:number,readonly reason?:string){super("Direct output HTTP "+status);} }
 export async function hybridOutputRequest(room:Room,scope:HybridOutputScope,guest:string,body:Record<string,unknown>,signal?:AbortSignal){
   const token=scope.token(); if(!token||room.state!=="connected")throw Error("Disconnected");
@@ -32,7 +32,7 @@ function publicationTracks(room:Room):DirectMediaTracks{
 }
 export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"guest"|"output"|"studio",guestIdentity:()=>string,authorized:()=>boolean,onStream?:(stream?:MediaStream)=>void,onMonitor?:(identity:string,state:DirectMediaStatus,stream?:MediaStream,reason?:DirectMediaReason)=>void){
   if(!hybridExperimentEnabled(location.hostname))return()=>{};
-  const abort=new AbortController(),peers=new Map<string,{peer:HybridMediaPeer;accepted:boolean;tracks:DirectMediaTracks;sourceSid:string;outputSid:string}>(),seen=new Set<string>();
+  const abort=new AbortController(),peers=new Map<string,{peer:HybridMediaPeer;accepted:boolean;tracks:DirectMediaTracks;sourceSid:string;outputSid:string;localIce:RTCIceCandidateInit[];sentIce:number;remoteIce:number;descriptionSent:boolean}>(),seen=new Set<string>();
   let timer:ReturnType<typeof setTimeout>|undefined,lastConfirmed=0;
   const request=(body:Record<string,unknown>)=>hybridOutputRequest(room,scope,guestIdentity(),body,abort.signal);
   const close=(id:string,reason?:DirectMediaReason)=>{const s=peers.get(id);if(!s)return;peers.delete(id);s.peer.close();if(role==="output")onStream?.();if(role==="studio"&&!abort.signal.aborted)onMonitor?.(guestIdentity(),"fallback",undefined,reason);if(role==="guest"&&reason&&!abort.signal.aborted)void request({action:"failure",id,reason}).catch(()=>{});if(role==="guest"&&s.outputSid===room.remoteParticipants.get("studio-panel-main")?.sid)onMonitor?.("studio-panel-main","fallback",undefined,reason);};
@@ -55,6 +55,17 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
         const current=peers.get(session.id);
         if(current){
           if(role==="guest"&&!current.accepted&&session.answer){current.accepted=true;void current.peer.accept({type:"answer",sdp:session.answer}).catch(()=>close(session.id,"negotiation"));}
+          if(role!=="guest"||current.accepted){
+            const remote=role==="guest"?session.outputCandidates:session.guestCandidates;
+            if(remote)for(const candidate of remote.slice(current.remoteIce)){
+              current.remoteIce++;
+              void current.peer.addRemoteCandidate(candidate).catch(()=>close(session.id,"negotiation"));
+            }
+          }
+          if(current.descriptionSent&&current.sentIce<current.localIce.length){
+            const batch=current.localIce.slice(current.sentIce,current.sentIce+8);
+            await request({action:"candidates",id:session.id,candidates:batch});current.sentIce+=batch.length;
+          }
           continue;
         }
         if(seen.has(session.id)||seen.size>=4096||role!=="guest"&&!session.offer)continue;
@@ -71,11 +82,15 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
         const expected=():DirectMediaKind[]=>role==="guest"&&!monitor?[]:kinds.filter(kind=>{const p=room.remoteParticipants.get(remoteIdentity)?.getTrackPublication(sources[kind]);return !!p&&!p.isMuted;});
         const sourceSignature=()=>JSON.stringify(expected().map(kind=>[kind,room.remoteParticipants.get(remoteIdentity)?.getTrackPublication(sources[kind])?.trackSid]));
         const signature=sourceSignature();
-        const peer=new HybridMediaPeer({configuration:config,expected,...(role==="guest"?{videoMaxBitrate:guestVideoBitrate(room.localParticipant.metadata)*1000}:{}),allowed:()=>allowed()&&Date.now()-lastConfirmed<6000&&room.localParticipant.sid===localSid&&room.remoteParticipants.get(remoteIdentity)?.sid===remoteSid&&sourceSignature()===signature&&kinds.every(kind=>role==="output"||publicationTracks(room)[kind]===tracks[kind]),onStatus:(state,reason)=>{if(state==="direct"){if(role==="output")onStream?.(peer.stream);if(monitor)onMonitor?.(remoteIdentity,"direct",peer.stream);}if(state==="fallback")close(session.id,reason);}});
-        peers.set(session.id,{peer,accepted:false,tracks,sourceSid:session.guestSid,outputSid:session.outputSid});
+        const localIce:RTCIceCandidateInit[]=[];
+        const peer=new HybridMediaPeer({configuration:config,expected,onIceCandidate:c=>{
+          if(localIce.length<64)localIce.push({candidate:c.candidate,sdpMid:c.sdpMid??null,sdpMLineIndex:c.sdpMLineIndex??null,usernameFragment:c.usernameFragment??null});
+        },...(role==="guest"?{videoMaxBitrate:guestVideoBitrate(room.localParticipant.metadata)*1000}:{}),allowed:()=>allowed()&&Date.now()-lastConfirmed<6000&&room.localParticipant.sid===localSid&&room.remoteParticipants.get(remoteIdentity)?.sid===remoteSid&&sourceSignature()===signature&&kinds.every(kind=>role==="output"||publicationTracks(room)[kind]===tracks[kind]),onStatus:(state,reason)=>{if(state==="direct"){if(role==="output")onStream?.(peer.stream);if(monitor)onMonitor?.(remoteIdentity,"direct",peer.stream);}if(state==="fallback")close(session.id,reason);}});
+        const entry={peer,accepted:false,tracks,sourceSid:session.guestSid,outputSid:session.outputSid,localIce,sentIce:0,remoteIce:0,descriptionSent:false};
+        peers.set(session.id,entry);
         if(monitor)onMonitor?.(remoteIdentity,"preparing");
         const negotiation=role==="guest"?peer.offer(tracks):peer.answer({type:"offer",sdp:session.offer},tracks);
-        void negotiation.then(desc=>{if(peers.has(session.id))return request({action:"signal",id:session.id,kind:role==="guest"?"offer":"answer",sdp:desc.sdp});}).catch(error=>close(session.id,error instanceof HybridOutputHttpError?error.status===403?"signal-auth":"signal-http":"negotiation"));
+        void negotiation.then(async desc=>{if(peers.has(session.id)){await request({action:"signal",id:session.id,kind:role==="guest"?"offer":"answer",sdp:desc.sdp});entry.descriptionSent=true;}}).catch(error=>close(session.id,error instanceof HybridOutputHttpError?error.status===403?"signal-auth":"signal-http":"negotiation"));
         } catch {
           if(role==="guest")void request({action:"failure",id:session.id,reason:"negotiation"}).catch(()=>{});
           if(role==="studio"){onMonitor?.(guestIdentity(),"fallback",undefined,"negotiation");return;}

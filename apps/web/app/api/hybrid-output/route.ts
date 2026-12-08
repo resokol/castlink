@@ -43,6 +43,9 @@ export async function POST(request:NextRequest){
     if(body.action==="failure"&&actor.role==="guest"&&typeof body.id==="string"&&guestFailureReasons.includes(body.reason)){
       hybridOutputState.guestFailure(actor,guest,target.sid,studio.sid,body.id,body.reason);return response({ok:true});
     }
+    if(body.action==="candidates"&&typeof body.id==="string"){
+      hybridOutputState.candidates(actor,guest,target.sid,studio.sid,body.id,body.candidates);return response({ok:true});
+    }
     if(body.action==="signal"&&typeof body.id==="string"&&["offer","answer"].includes(body.kind)){
       hybridOutputState.signal(actor,guest,target.sid,studio.sid,body.id,body.kind,body.sdp);return response({ok:true});
     }

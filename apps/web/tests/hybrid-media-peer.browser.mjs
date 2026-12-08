@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 
 const source = stripTypeScriptTypes(await readFile(new URL('../lib/hybrid-media-peer.ts', import.meta.url), 'utf8'));
+const trickle = process.env.CASTLINK_TEST_TRICKLE === '1';
 const scenario = `
+const trickle = ${JSON.stringify(trickle)};
 import { HybridMediaPeer } from '/peer.js';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const check = (ok, why) => { if (!ok) throw Error(why); };
@@ -26,15 +28,26 @@ function source(freq) {
   return {video,audio};
 }
 function endpoint(expected, name) {
-  const states=[];
-  const peer=new HybridMediaPeer({configuration:{iceServers:[],bundlePolicy:'max-bundle'},expected:()=>expected,allowed:()=>true,timeoutMs:18000,sampleMs:500,stallSamples:4,onStatus:(...s)=>states.push(s)});
+  const states=[], candidates=[];
+  const peer=new HybridMediaPeer({configuration:{iceServers:[],bundlePolicy:'max-bundle'},...(trickle?{onIceCandidate:c=>candidates.push(c)}:{}),expected:()=>expected,allowed:()=>true,timeoutMs:18000,sampleMs:500,stallSamples:4,onStatus:(...s)=>states.push(s)});
   peers.push(peer);
   const video=document.createElement('video');video.muted=true;video.autoplay=true;video.srcObject=peer.stream;document.body.append(video);
-  return {peer,states,video,name};
+  return {peer,states,video,name,candidates};
 }
 async function pair(a,b,name){
   const x=endpoint(['video','audio'],name+'-a'), y=endpoint(['video','audio'],name+'-b');
   const offer=await x.peer.offer(a);const answer=await y.peer.answer(offer,b);await x.peer.accept(answer);
+  if(trickle){
+    let stopped=false;cleanup.push(()=>{stopped=true;});
+    const transfer=async()=>{
+      while(!stopped){
+        while(x.candidates.length)await y.peer.addRemoteCandidate(x.candidates.shift());
+        while(y.candidates.length)await x.peer.addRemoteCandidate(y.candidates.shift());
+        await sleep(50);
+      }
+    };
+    void transfer().catch(()=>{});
+  }
   return [x,y];
 }
 async function ready(entries){
@@ -66,7 +79,7 @@ try {
     check(after[i].audio>before[i].audio,'audio stopped: '+unaffected[i].name);
   }
   check([a,b,studio].every(s=>Object.values(s).every(t=>t.readyState==='live')),'shared track ended');
-  window.result={pass:true,before,after,scope:'real local WebRTC parallel pairs; no LiveKit or production'};
+  window.result={pass:true,before,after,scope:'real local WebRTC parallel pairs; no LiveKit or production',trickle};
 } catch(e){window.result={pass:false,error:String(e)};}
 finally { peers.forEach(p=>p.close());cleanup.forEach(f=>f());await context.close(); await fetch('/result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(window.result)}); }
 `;

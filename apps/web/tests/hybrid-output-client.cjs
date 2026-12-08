@@ -6,13 +6,15 @@ global.location={hostname:'node2.castlink.ru'};
 const {HybridOutputState}=require('../lib/hybrid-output-state.ts');
 const {startHybridOutputClient}=require('../lib/hybrid-output-client.ts');
 global.MediaStream=class {getTracks(){return [];}};
+let received=0;
 class Peer extends EventTarget{
-  iceGatheringState='complete';connectionState='new';signalingState='stable';transceivers=[];
+  iceGatheringState='gathering';connectionState='new';signalingState='stable';transceivers=[];
   addTransceiver(kind){const sender={track:null,async replaceTrack(t){this.track=t;},getParameters(){return {encodings:[]};}};const result={sender,receiver:{track:{kind}}};this.transceivers.push(result);return result;}
   getTransceivers(){return this.transceivers;}
   async createOffer(){return {type:'offer',sdp:'v=0 offer'};}
   async createAnswer(){return {type:'answer',sdp:'v=0 answer'};}
-  async setLocalDescription(d){this.localDescription=d;this.signalingState=d.type==='offer'?'have-local-offer':'stable';}
+  async setLocalDescription(d){this.localDescription=d;this.signalingState=d.type==='offer'?'have-local-offer':'stable';const e=new Event('icecandidate');e.candidate={candidate:'candidate:1 1 udp 1 192.0.2.1 1234 typ host',toJSON(){return {candidate:this.candidate,sdpMid:'0',sdpMLineIndex:0};}};this.dispatchEvent(e);}
+  async addIceCandidate(c){assert.ok(c.candidate.startsWith('candidate:'));received++;}
   async setRemoteDescription(d){if(d.type==='offer'){this.addTransceiver('video');this.addTransceiver('audio');}this.signalingState='stable';}
   async getStats(){return new Map();}
   close(){this.connectionState='closed';}
@@ -35,6 +37,7 @@ test('client waits for exact live roster then exchanges both descriptions over b
     requests.push([actor.role,b.action,b.kind]);
     if(b.action==='poll')return Response.json({sessions:broker.poll(actor,guest,guestSid,studioSid,participants)});
     if(b.action==='signal')broker.signal(actor,guest,guestSid,studioSid,b.id,b.kind,b.sdp);
+    if(b.action==='candidates')broker.candidates(actor,guest,guestSid,studioSid,b.id,b.candidates);
     if(b.action==='failure')broker.guestFailure(actor,guest,guestSid,studioSid,b.id,b.reason);
     return Response.json({ok:true});
   };
@@ -49,5 +52,9 @@ test('client waits for exact live roster then exchanges both descriptions over b
     await until(()=>!!broker.poll(sa,guest,guestSid,studioSid,participants)[0].answer);
     assert.ok(requests.some(x=>x[0]==='guest'&&x[2]==='offer'));
     assert.ok(requests.some(x=>x[0]==='studio'&&x[2]==='answer'));
+    await until(()=>broker.poll(sa,guest,guestSid,studioSid,participants)[0].guestCandidates?.length===1&&broker.poll(ga,guest,guestSid,studioSid,participants)[0].outputCandidates?.length===1);
+    assert.equal(broker.poll(sa,guest,guestSid,studioSid,participants)[0].outputCandidates,undefined);
+    assert.equal(broker.poll(ga,guest,guestSid,studioSid,participants)[0].guestCandidates,undefined);
+    await until(()=>received===2);
   }finally{guestStop();studioStop();}
 });

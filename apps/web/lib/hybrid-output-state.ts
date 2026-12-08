@@ -3,7 +3,17 @@ export type OutputActor = { role: "studio"|"guest"|"output"; identity:string; si
 type Mode = { studioSid:string; guestSid:string; expires:number; generation:string; revision:number; enabled:boolean };
 export const guestFailureReasons = ["timeout","gather-timeout","answer-timeout","connect-timeout","media-timeout","ice","relay","stalled","negotiation","permission","signal-http","signal-auth"] as const;
 export type GuestFailureReason = typeof guestFailureReasons[number];
-type Session = { id:string; generation:string; guestSid:string; outputSid:string; outputIdentity:string; offer?:string; answer?:string; failure?:GuestFailureReason; expires:number };
+export type HybridIceCandidate = {candidate:string;sdpMid:string|null;sdpMLineIndex:number|null;usernameFragment?:string|null};
+const MAX_CANDIDATES=64;
+function validCandidate(value:unknown):value is HybridIceCandidate{
+  if(!value||typeof value!=="object")return false;
+  const c=value as HybridIceCandidate;
+  return typeof c.candidate==="string"&&c.candidate.startsWith("candidate:")&&c.candidate.length<=1024&&!/[\r\n]/.test(c.candidate)&&
+    (c.sdpMid===null||typeof c.sdpMid==="string"&&c.sdpMid.length<=32)&&
+    (c.sdpMLineIndex===null||Number.isInteger(c.sdpMLineIndex)&&c.sdpMLineIndex>=0&&c.sdpMLineIndex<2)&&
+    (c.sdpMid!==null||c.sdpMLineIndex!==null)&&(c.usernameFragment==null||typeof c.usernameFragment==="string"&&c.usernameFragment.length<=256);
+}
+type Session = { id:string; generation:string; guestSid:string; outputSid:string; outputIdentity:string; offer?:string; answer?:string; failure?:GuestFailureReason; guestCandidates?:HybridIceCandidate[]; outputCandidates?:HybridIceCandidate[]; expires:number };
 const TTL=15_000;
 export class HybridOutputState {
   private modes = new Map<string,Mode>();
@@ -34,7 +44,7 @@ export class HybridOutputState {
         if(this.sessions.size>=256)continue;
         s={id:crypto.randomUUID(),generation:mode.generation,guestSid,outputSid:out.sid,outputIdentity:out.identity,expires:now+TTL};this.sessions.set(k,s);
       }
-      s.expires=now+TTL;result.push({...s});
+      s.expires=now+TTL;result.push({...s,guestCandidates:actor.role==="guest"?undefined:s.guestCandidates?.map(c=>({...c})),outputCandidates:actor.role==="guest"?s.outputCandidates?.map(c=>({...c})):undefined});
     }
     return result;
   }
@@ -50,6 +60,24 @@ export class HybridOutputState {
     const session=[...this.sessions.entries()].find(([k,s])=>k===this.sessionKey(actor.scope,guest,s.outputSid)&&s.id===id&&s.generation===mode.generation)?.[1];
     if(!session)throw Error("Expired");
     session.failure=reason;
+  }
+  candidates(actor:OutputActor,guest:string,guestSid:string,studioSid:string,id:string,batch:unknown,now=Date.now()){
+    this.prune(now);
+    const mode=this.modes.get(this.key(actor.scope,guest));
+    if(!mode?.enabled||mode.studioSid!==studioSid||mode.guestSid!==guestSid||!Array.isArray(batch)||batch.length<1||batch.length>8||!batch.every(validCandidate))throw Error("Forbidden");
+    const s=[...this.sessions.entries()].find(([k,s])=>k===this.sessionKey(actor.scope,guest,s.outputSid)&&s.id===id&&s.generation===mode.generation)?.[1];
+    if(!s||s.failure)throw Error("Expired");
+    const guestActor=actor.role==="guest"&&actor.identity===guest&&actor.sid===guestSid&&!!s.offer;
+    const outputActor=((actor.role==="studio"&&actor.sid===studioSid&&actor.identity==="studio-panel-main")||(actor.role==="output"&&actor.target===guest))&&actor.sid===s.outputSid&&actor.identity===s.outputIdentity&&!!s.answer;
+    if(!guestActor&&!outputActor)throw Error("Forbidden");
+    const key=guestActor?"guestCandidates":"outputCandidates";
+    const next=[...(s[key]||[])],known=new Set(next.map(c=>JSON.stringify(c)));
+    for(const c of batch){
+      const clean:HybridIceCandidate={candidate:c.candidate,sdpMid:c.sdpMid,sdpMLineIndex:c.sdpMLineIndex,usernameFragment:c.usernameFragment??null};
+      const id=JSON.stringify(clean);if(!known.has(id)){known.add(id);next.push(clean);}
+    }
+    if(next.length>MAX_CANDIDATES)throw Error("Capacity");
+    s[key]=next;
   }
   signal(actor:OutputActor,guest:string,guestSid:string,studioSid:string,id:string,kind:"offer"|"answer",sdp:string,now=Date.now()){
     this.prune(now);

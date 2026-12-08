@@ -19,6 +19,8 @@ export type DirectMediaOptions = {
   sampleMs?: number;
   stallSamples?: number;
   videoMaxBitrate?: number;
+  /** Omit to retain the complete-SDP negotiation used by older callers. */
+  onIceCandidate?: (candidate: RTCIceCandidateInit) => void;
 };
 const kinds: readonly DirectMediaKind[] = ["video", "audio"];
 type Sample = { direct: boolean; relay: boolean; counts: Partial<Record<DirectMediaKind, number>> };
@@ -65,6 +67,9 @@ export class HybridMediaPeer {
   constructor(options: DirectMediaOptions) {
     this.options = options;
     this.connection = (options.createPeer || (cfg => new RTCPeerConnection(cfg)))(options.configuration);
+    this.connection.addEventListener("icecandidate", event => {
+      if (!this.terminal() && event.candidate?.candidate) options.onIceCandidate?.(event.candidate.toJSON());
+    });
     this.connection.addEventListener("track", event => {
       if (this.terminal()) return;
       const kind = event.track.kind;
@@ -125,7 +130,7 @@ export class HybridMediaPeer {
       for (const kind of kinds) this.senders.set(kind, this.connection.addTransceiver(kind, { direction: "sendrecv" }).sender);
       await this.replace(tracks);
       await this.connection.setLocalDescription(await this.connection.createOffer());
-      const description = await this.gathered();
+      const description = this.options.onIceCandidate ? this.localDescription() : await this.gathered();
       this.phase = "answer";
       return description;
     });
@@ -143,7 +148,7 @@ export class HybridMediaPeer {
       }
       await this.replace(tracks);
       await this.connection.setLocalDescription(await this.connection.createAnswer());
-      const description = await this.gathered();
+      const description = this.options.onIceCandidate ? this.localDescription() : await this.gathered();
       this.phase = "connect";
       return description;
     });
@@ -154,6 +159,14 @@ export class HybridMediaPeer {
       this.phase = "connect";
       await this.connection.setRemoteDescription(answer);
     });
+  }
+  addRemoteCandidate(candidate: RTCIceCandidateInit): Promise<void> {
+    return this.exclusive(async () => { await this.connection.addIceCandidate(candidate); });
+  }
+  private localDescription(): RTCSessionDescriptionInit {
+    const description = this.connection.localDescription;
+    if (!description?.sdp) throw Error("No local SDP");
+    return { type: description.type, sdp: description.sdp };
   }
   /** One bounded complete SDP per side. No separate trickle ICE queue or stale candidate reuse. */
   private async gathered(): Promise<RTCSessionDescriptionInit> {
