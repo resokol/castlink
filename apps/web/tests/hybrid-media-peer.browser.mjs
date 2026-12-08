@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 
-const source = stripTypeScriptTypes(await readFile(new URL('../lib/hybrid-media-peer.ts', import.meta.url), 'utf8'));
+const source = stripTypeScriptTypes(await readFile(new URL('../lib/hybrid-media-peer.ts', import.meta.url), 'utf8')).replace('./hybrid-video-profile','/profile.js');
+const profileSource=stripTypeScriptTypes(await readFile(new URL('../lib/hybrid-video-profile.ts',import.meta.url),'utf8'));
 const trickle = process.env.CASTLINK_TEST_TRICKLE === '1';
 const diagnostics=stripTypeScriptTypes(await readFile(new URL('../lib/transport-diagnostics.ts',import.meta.url),'utf8'));
 const scenario = `
@@ -18,10 +19,10 @@ const check = (ok, why) => { if (!ok) throw Error(why); };
 const peers = [], cleanup = [];
 const context = new AudioContext();
 await context.resume();
-function source(freq) {
-  const canvas = document.createElement('canvas'); canvas.width=320; canvas.height=180;
+function source(freq,width=320,height=180) {
+  const canvas = document.createElement('canvas'); canvas.width=width; canvas.height=height;
   const ctx=canvas.getContext('2d');let n=0;
-  const paint=()=>{ctx.fillStyle='hsl('+(n++%360)+' 80% 40%)';ctx.fillRect(0,0,320,180);};
+  const paint=()=>{ctx.fillStyle='hsl('+(n++%360)+' 80% 40%)';ctx.fillRect(0,0,width,height);};
   paint();const timer=setInterval(paint,40);
   const video=canvas.captureStream(25).getVideoTracks()[0];
   const dest=context.createMediaStreamDestination(), tone=context.createOscillator();
@@ -29,15 +30,15 @@ function source(freq) {
   cleanup.push(()=>{clearInterval(timer);video.stop();audio.stop();tone.stop();});
   return {video,audio};
 }
-function endpoint(expected, name) {
+function endpoint(expected, name, profile={}) {
   const states=[], candidates=[];
-  const peer=new HybridMediaPeer({configuration:{iceServers:[],bundlePolicy:'max-bundle'},...(trickle?{onIceCandidate:c=>candidates.push(c)}:{}),expected:()=>expected,allowed:()=>true,timeoutMs:18000,sampleMs:500,stallSamples:4,onStatus:(...s)=>states.push(s)});
+  const peer=new HybridMediaPeer({configuration:{iceServers:[],bundlePolicy:'max-bundle'},...(trickle?{onIceCandidate:c=>candidates.push(c)}:{}),...profile,expected:()=>expected,allowed:()=>true,timeoutMs:18000,sampleMs:500,stallSamples:4,onStatus:(...s)=>states.push(s)});
   peers.push(peer);
   const video=document.createElement('video');video.muted=true;video.autoplay=true;video.srcObject=peer.stream;document.body.append(video);
   return {peer,states,video,name,candidates};
 }
-async function pair(a,b,name){
-  const x=endpoint(['video','audio'],name+'-a'), y=endpoint(['video','audio'],name+'-b');
+async function pair(a,b,name,profile={}){
+  const x=endpoint(['video','audio'],name+'-a',profile), y=endpoint(['video','audio'],name+'-b');
   const offer=await x.peer.offer(a);const answer=await y.peer.answer(offer,b);await x.peer.accept(answer);
   if(trickle){
     let stopped=false;cleanup.push(()=>{stopped=true;});
@@ -96,7 +97,14 @@ try {
   const final=await Promise.all(unaffected.map(measure));
   check(final.every((m,i)=>m.video>after[i].video&&m.audio>after[i].audio),'reserve stalled during repeated retry');
   check([a,b,studio].every(s=>Object.values(s).every(t=>t.readyState==='live')),'shared track ended');
-  window.result={pass:true,before,after,scope:'real local WebRTC parallel pairs; no LiveKit or production',trickle,diagnostic,timestamp};
+  peers.forEach(p=>p.close());
+  const hi=source(550,1920,1080),preview=await pair(hi,studio,'preview',{videoMaxBitrate:4000000,videoPreview:true}),full=await pair(hi,studio,'full',{videoMaxBitrate:4000000});
+  await ready([...preview,...full]);
+  const dimensions={preview:[preview[1].video.videoWidth,preview[1].video.videoHeight],full:[full[1].video.videoWidth,full[1].video.videoHeight],source:[hi.video.getSettings().width,hi.video.getSettings().height]};
+  check(dimensions.preview[0]<=640&&dimensions.preview[1]<=360,'preview not reduced '+JSON.stringify(dimensions));
+  check(dimensions.full[0]===1920&&dimensions.full[1]===1080,'output quality changed '+JSON.stringify(dimensions));
+  check(dimensions.source[0]===1920&&dimensions.source[1]===1080,'capture changed '+JSON.stringify(dimensions));
+  window.result={pass:true,dimensions,before,after,scope:'real local WebRTC parallel pairs; no LiveKit or production',trickle,diagnostic,timestamp};
 } catch(e){window.result={pass:false,error:String(e)};}
 finally { peers.forEach(p=>p.close());cleanup.forEach(f=>f());await context.close(); await fetch('/result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(window.result)}); }
 `;
@@ -108,7 +116,8 @@ const server=createServer((req,res)=>{
   if(req.url==='/result'&&req.method==='POST'){
     let body='';req.on('data',chunk=>{body+=chunk;if(body.length>100000)req.destroy();});
     req.on('end',()=>{try{answer(JSON.parse(body));res.end('ok');}catch{res.writeHead(400);res.end();}});
-  } else if(req.url==='/diagnostics.js'){res.writeHead(200,{'Content-Type':'text/javascript'});res.end(diagnostics);}
+  } else if(req.url==='/profile.js'){res.writeHead(200,{'Content-Type':'text/javascript'});res.end(profileSource);}
+  else if(req.url==='/diagnostics.js'){res.writeHead(200,{'Content-Type':'text/javascript'});res.end(diagnostics);}
   else if(req.url==='/peer.js'){res.writeHead(200,{'Content-Type':'text/javascript'});res.end(source);}
   else if(req.url==='/scenario.js'){res.writeHead(200,{'Content-Type':'text/javascript'});res.end(scenario);}
   else{res.writeHead(200,{'Content-Type':'text/html'});res.end('<!doctype html><script type="module" src="/scenario.js"></script>');}

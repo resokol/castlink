@@ -1,11 +1,12 @@
 "use client";
+import {formatBitrate} from "@/lib/bitrate-format";
 import {useEffect,useRef,useState} from "react";
 import type {Room} from "livekit-client";
 import {hybridOutputRequest} from "@/lib/hybrid-output-client";
 import {selectedVideo,transportSnapshot,type TransportRow,type Metric} from "@/lib/transport-diagnostics";
 type Row=TransportRow&{name:string};
 const fmt=(n:number|null|undefined,unit="",digits=0)=>n==null?"—":n.toFixed(digits)+unit;
-const rate=(n:number|null|undefined)=>n==null?"—":n>=1000?(n/1000).toFixed(2)+" Мбит/с":n.toFixed(0)+" кбит/с";
+const rate=(n:number|null|undefined)=>formatBitrate(n,"ru-RU");
 export function TransportDiagnosticsPanel({room,studioId,roomName,token,guests,audio,onClose}:{room:Room;studioId:string;roomName:string;token:string;guests:readonly {identity:string;name:string}[];audio:Record<string,boolean>;onClose:()=>void}){
   const [rows,setRows]=useState<Row[]>([]),[filter,setFilter]=useState("all"),[expanded,setExpanded]=useState(""),[height,setHeight]=useState(250);
   const latest=useRef({token,guests,audio});latest.current={token,guests,audio};

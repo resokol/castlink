@@ -1,5 +1,7 @@
 "use client";
 
+import { selectedVideo,transportSnapshot } from "@/lib/transport-diagnostics";
+import { formatBitrate,formatBitrateRange } from "@/lib/bitrate-format";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { OutputRateSnapshot } from "@/lib/guest-receive-bitrate";
 import type { GuestUplink } from "@/lib/guest-camera-outbound";
@@ -68,7 +70,7 @@ export function useGuestStatsFreshness(guest: GuestMiniStatsData) {
   };
 }
 
-export function GuestMiniStats({ guest, outputSnapshot }: { guest: GuestMiniStatsData; outputSnapshot?: OutputRateSnapshot }) {
+export function GuestMiniStats({ guest, outputSnapshot,previewRoom,previewAudio }: { guest: GuestMiniStatsData; outputSnapshot?: OutputRateSnapshot;previewRoom?:object;previewAudio?:boolean }) {
   const { t, locale } = useI18n();
   const { now, measured, uplink, stability } = useGuestStatsFreshness(guest);
   const menuId = useId();
@@ -82,15 +84,17 @@ export function GuestMiniStats({ guest, outputSnapshot }: { guest: GuestMiniStat
     return () => { window.removeEventListener("resize", positionHelp); window.removeEventListener("scroll", positionHelp, true); };
   }, [helpOpen]);
   const quality = !stability ? "unknown" : stability === "Хорошая" ? "good" : stability === "Средняя" ? "mid" : "bad";
+  const preview=previewRoom&&guest.identity?transportSnapshot(previewRoom,guest.identity,{video:selectedVideo(previewRoom,guest.identity),audio:!!previewAudio}):undefined;
+  const units={kbps:t("кбит/с"),mbps:t("Мбит/с")};
+  const outputRates = (sid?:string)=>sid&&outputSnapshot?outputSnapshot.rates.filter(rate=>rate.trackSid===sid&&rate.participant===guest.identity&&now<outputSnapshot.requestedAt+rate.ttlMs):[];
+  const outputRoute=(sid?:string)=>{const routes=[...new Set(outputRates(sid).map(r=>r.route).filter(Boolean))];return routes.length? " · "+routes.join("/"): "";};
   const outputBitrate = (sid?: string) => {
     const snapshot = outputSnapshot;
     if (!sid || !snapshot) return "—";
-    const values = snapshot.rates.filter(rate => rate.trackSid === sid && rate.participant === guest.identity
-      && now < snapshot.requestedAt + rate.ttlMs).map(rate => rate.kbps);
+    const values = outputRates(sid).map(rate=>rate.kbps);
     if (!values.length) return "—";
     const low = Math.min(...values), high = Math.max(...values);
-    const range = low === high ? low.toLocaleString(locale) : `${low.toLocaleString(locale)}–${high.toLocaleString(locale)}`;
-    return `${range} ${t("кбит/с")}`;
+    return formatBitrateRange(low,high,locale,units);
   };
   const lossText = (value: PacketLoss | null | undefined) => {
     const formatted = formatPacketLoss(value, locale);
@@ -101,8 +105,10 @@ export function GuestMiniStats({ guest, outputSnapshot }: { guest: GuestMiniStat
     loss: lossText(guest.currentLoss), jitter: metric(guest.jitterMs), rtt: metric(guest.rttMs),
   }) : t("Нет свежего замера соединения");
   return <><dl className={styles.miniStats} aria-label={t("Статистика соединения")}>
-    <div title={t("Приём камеры на выходе OBS/vMix. Для нескольких выходов показан диапазон. Прочерк — нет свежего замера.")}><dt>{t("Видео OBS/vMix")}</dt><dd>{outputBitrate(guest.cameraSid)}</dd></div>
-    <div title={t("Приём микрофона на выходе OBS/vMix. Для нескольких выходов показан диапазон. Прочерк — нет свежего замера.")}><dt>{t("Аудио OBS/vMix")}</dt><dd>{outputBitrate(guest.microphoneSid)}</dd></div>
+    {previewRoom&&<><div title={t("Приём камеры в карточке студии")}><dt>{t("Видео карточки")}{preview?.video.route&&preview.video.route!=="—"?" · "+preview.video.route:""}</dt><dd>{formatBitrate(preview?.video.bitrate,locale,units)}</dd></div>
+    <div title={t("Приём микрофона в студии")}><dt>{t("Аудио студии")}{preview?.audio.route&&preview.audio.route!=="—"?" · "+preview.audio.route:""}</dt><dd>{formatBitrate(preview?.audio.bitrate,locale,units)}</dd></div></>}
+    <div title={t("Приём камеры на выходе OBS/vMix. Для нескольких выходов показан диапазон. Прочерк — нет свежего замера.")}><dt>{t("Видео OBS/vMix")}{previewRoom?outputRoute(guest.cameraSid):""}</dt><dd>{outputBitrate(guest.cameraSid)}</dd></div>
+    <div title={t("Приём микрофона на выходе OBS/vMix. Для нескольких выходов показан диапазон. Прочерк — нет свежего замера.")}><dt>{t("Аудио OBS/vMix")}{previewRoom?outputRoute(guest.microphoneSid):""}</dt><dd>{outputBitrate(guest.microphoneSid)}</dd></div>
     <div><dt>{t("Сеть")}</dt><dd className={styles.network} data-quality={quality}>
       <button ref={trigger} type="button" data-network-help-toggle="true" className={styles.networkHelpToggle} popoverTarget={menuId}
         aria-haspopup="dialog" aria-expanded={helpOpen} aria-controls={menuId}

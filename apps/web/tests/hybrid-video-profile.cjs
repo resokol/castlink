@@ -1,0 +1,10 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),ts=require('typescript');
+require.extensions['.ts']=(m,f)=>m._compile(ts.transpileModule(fs.readFileSync(f,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,f);
+const {hybridVideoEncoding}=require('../lib/hybrid-video-profile.ts');
+assert.deepEqual(hybridVideoEncoding(4000000,false,{width:1920,height:1080}),{maxBitrate:4000000});
+assert.deepEqual(hybridVideoEncoding(4000000,true,{width:1920,height:1080}),{maxBitrate:800000,maxFramerate:30,scaleResolutionDownBy:3});
+assert.equal(hybridVideoEncoding(4000000,true,{width:1080,height:1920}).scaleResolutionDownBy,3);
+assert.equal(hybridVideoEncoding(4000000,true,{width:1280,height:720}).scaleResolutionDownBy,2);
+assert.equal(hybridVideoEncoding(4000000,true,{width:320,height:180}).scaleResolutionDownBy,1);
+assert.equal(hybridVideoEncoding(500000,true,{width:1920,height:1080}).maxBitrate,500000);
+console.log('PASS: independent capped studio preview, full output, source dimensions untouched');

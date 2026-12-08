@@ -1,3 +1,4 @@
+import { hybridVideoEncoding } from "./hybrid-video-profile";
 /**
  * Experimental direct-media transport primitive. Not a signalling service.
  * Callers must bind messages to an authenticated room/peer/session and enforce
@@ -19,6 +20,7 @@ export type DirectMediaOptions = {
   sampleMs?: number;
   stallSamples?: number;
   videoMaxBitrate?: number;
+  videoPreview?: boolean;
   /** Omit to retain the complete-SDP negotiation used by older callers. */
   onStats?: (report:RTCStatsReport)=>void;
   onIceCandidate?: (candidate: RTCIceCandidateInit) => void;
@@ -104,6 +106,9 @@ export class HybridMediaPeer {
     this.queue = next.catch(() => undefined);
     return next;
   }
+  private encoding(track:MediaStreamTrack):RTCRtpEncodingParameters|undefined{
+    return this.options.videoMaxBitrate?hybridVideoEncoding(this.options.videoMaxBitrate,!!this.options.videoPreview,track.getSettings?.()):undefined;
+  }
   /** No capture is opened here. A muted/unpublished/forbidden source must be supplied as undefined. */
   private async replace(tracks: DirectMediaTracks) {
     for (const kind of kinds) {
@@ -116,7 +121,8 @@ export class HybridMediaPeer {
       if(kind==="video"&&track&&this.options.videoMaxBitrate){
         const parameters=sender.getParameters();
         if(parameters.encodings.length){
-          for(const encoding of parameters.encodings)encoding.maxBitrate=this.options.videoMaxBitrate;
+          const desired=this.encoding(track);
+          for(const encoding of parameters.encodings)Object.assign(encoding,desired);
           parameters.degradationPreference="maintain-resolution";
           await sender.setParameters(parameters);
         }
@@ -128,7 +134,10 @@ export class HybridMediaPeer {
   offer(tracks: DirectMediaTracks): Promise<RTCSessionDescriptionInit> {
     return this.exclusive(async () => {
       if (this.senders.size) throw Error("Duplicate offer");
-      for (const kind of kinds) this.senders.set(kind, this.connection.addTransceiver(kind, { direction: "sendrecv" }).sender);
+      for (const kind of kinds) {
+        const encoding=kind==="video"&&tracks.video&&this.options.videoPreview?this.encoding(tracks.video):undefined;
+        this.senders.set(kind,this.connection.addTransceiver(kind,{direction:"sendrecv",...(encoding?{sendEncodings:[encoding]}:{})}).sender);
+      }
       await this.replace(tracks);
       await this.connection.setLocalDescription(await this.connection.createOffer());
       const description = this.options.onIceCandidate ? this.localDescription() : await this.gathered();

@@ -1,4 +1,5 @@
 "use client";
+import { formatBitrate } from "@/lib/bitrate-format";
 import { DirectNdiButton } from "./DirectNdiButton";
 
 import { useI18n } from "@/components/I18nProvider";
@@ -37,6 +38,7 @@ export type GuestVideoCardData = GuestMiniStatsData & {
 export function GuestVideoCard({
   guest,
   outputSnapshot,
+  previewRoom,previewAudio,
   focused = true,
   onSelect,
   roomName,
@@ -62,6 +64,7 @@ export function GuestVideoCard({
 }: {
   guest: GuestVideoCardData;
   outputSnapshot?: OutputRateSnapshot;
+  previewRoom?:object;previewAudio?:boolean;
   focused?: boolean;
   onSelect?: () => void;
   roomName: string;
@@ -114,7 +117,7 @@ export function GuestVideoCard({
       aria-label={`${t(copied ? "Скопировано" : "Копировать URL")}: ${guest.name}`} title={`${t(copied ? "Скопировано" : "Копировать URL")}: ${guest.name}`} data-copied={copied || undefined}>
       <StudioConsoleIcon kind={copied ? "check" : "copy"} width={16} height={16}/><span className={styles.copyStatus} role="status">{copied ? t("Скопировано") : ""}</span>
     </button>}{compact && <DirectNdiButton url={outputUrl} name={guest.name} className={styles.ndiShortcut}/>}</div>
-    <GuestMiniStats guest={guest} outputSnapshot={outputSnapshot} />
+    <GuestMiniStats guest={guest} outputSnapshot={outputSnapshot} previewRoom={previewRoom} previewAudio={previewAudio} />
     <div className={styles.feedback}>{feedback}</div>
     <div ref={popup} id={menuId} className={styles.advancedSurface} popover={compact ? "auto" : undefined} role={compact ? "dialog" : undefined} aria-labelledby={compact ? `${menuId}-title` : undefined} onToggle={event => {
       if (event.target !== event.currentTarget) return;
@@ -137,9 +140,9 @@ export function GuestVideoCard({
     <div className="source-card-monitor">
     <div className={`guest-card-bitrate ${styles.bitrateRow}`}>
       <label className={styles.limit} title={t("Лимит кодировщика камеры для всей комнаты; не постоянный CBR и не полный сетевой трафик")}>{t("Лимит камеры")}<select aria-label={t("Битрейт участника {name}", { name: guest.name })} value={receiveBitrate} onChange={event => onQualityChange(Number(event.target.value))}>
-        {videoBitrateOptions(receiveBitrate).map(value => <option key={value} value={value}>{value.toLocaleString(locale)} {t("кбит/с")}</option>)}
+        {videoBitrateOptions(receiveBitrate).map(value => <option key={value} value={value}>{formatBitrate(value,locale,{kbps:t("кбит/с"),mbps:t("Мбит/с")})}</option>)}
       </select></label>
-      <div className={styles.actual} title={t("Измеренная отправка камеры в комнату, включая все видеослои; без аудио")}><span>{t("В комнату · факт")}</span><output>{guest.camera && guest.roomSendBitrateKbps != null ? t("{bitrateKbps} кбит/с", { bitrateKbps: guest.roomSendBitrateKbps.toLocaleString(locale) }) : "—"}</output></div>
+      <div className={styles.actual} title={t("Измеренная отправка камеры в комнату, включая все видеослои; без аудио")}><span>{t("В комнату · факт")}</span><output>{guest.camera && guest.roomSendBitrateKbps != null ? formatBitrate(guest.roomSendBitrateKbps,locale,{kbps:t("кбит/с"),mbps:t("Мбит/с")}) : "—"}</output></div>
     </div>
     <details>
       <summary>{t("Если у кастера пропадает видео")}</summary>
@@ -184,7 +187,7 @@ function GuestConnectionDetails({ guest }: { guest: GuestVideoCardData }) {
   };
   return <div className="guest-card-details guest-card-connection">
     <div><b>{t("Разрешение")}</b><span>{guest.resolution}</span></div>
-    <div><b>{t("Приём камеры · факт")}</b><span>{guest.bitrateKbps ? t("{bitrateKbps} кбит/с", { bitrateKbps: guest.bitrateKbps }) : "—"}</span></div>
+    <div><b>{t("Приём камеры · факт")}</b><span>{guest.bitrateKbps ? formatBitrate(guest.bitrateKbps,locale,{kbps:t("кбит/с"),mbps:t("Мбит/с")}) : "—"}</span></div>
     <div><b>{t("Сеть")}</b><span className={`net net-${!stability ? "unknown" : stability === "Хорошая" ? "good" : stability === "Средняя" ? "mid" : "bad"}`}>{t(stability ?? "Нет данных")}</span></div>
     <div><b>{t("Сервер → студия")} · RTT / Jitter</b><span>{measured ? guest.rttMs ?? "—" : "—"} / {measured ? guest.jitterMs ?? "—" : "—"} {t("мс")}</span></div>
     <div><b>{t("Потери за 10 секунд")}</b><span>{lossText(measured ? guest.currentLoss : null)}</span></div>

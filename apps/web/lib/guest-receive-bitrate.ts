@@ -26,6 +26,6 @@ export function readGuestReceiveBitrate(state: GuestReceiveCounters, track: obje
 }
 
 export type OutputTrackRate = {
-  receiver: string; participant: string; trackSid: string; kbps: number; ttlMs: number;
+  receiver: string; participant: string; trackSid: string; kbps: number; ttlMs: number; route?: "SFU"|"P2P";
 };
 export type OutputRateSnapshot = { requestedAt: number; rates: OutputTrackRate[] };

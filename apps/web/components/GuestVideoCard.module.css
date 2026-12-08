@@ -42,8 +42,8 @@
   min-width: 0;
 }
 .miniStats > div { display: grid; align-content: start; gap: 3px; min-width: 0; }
-.miniStats > div:first-child { padding-inline-end: 8px; }
-.miniStats > div:nth-child(2) { padding-inline-start: 8px; border-inline-start: 1px solid var(--panel-border); }
+.miniStats > div:nth-child(odd):not(:last-child) { padding-inline-end: 8px; }
+.miniStats > div:nth-child(even):not(:last-child) { padding-inline-start: 8px; border-inline-start: 1px solid var(--panel-border); }
 .miniStats > div:last-child { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-start; gap: 8px; }
 .miniStats dt { color: var(--muted); }
 .miniStats dd { margin: 0; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -105,8 +105,8 @@
 @container (max-width: 165px) {
   .miniStats { gap: 4px 0; padding: 4px; line-height: 1.3; }
   .miniStats > div { gap: 2px; }
-  .miniStats > div:first-child { padding-inline-end: 4px; }
-  .miniStats > div:nth-child(2) { padding-inline-start: 4px; }
+  .miniStats > div:nth-child(odd):not(:last-child) { padding-inline-end: 4px; }
+  .miniStats > div:nth-child(even):not(:last-child) { padding-inline-start: 4px; }
   .miniStats > div:last-child { gap: 6px; }
   .miniStats dt { font-size: 9px; }
   .miniStats dd { font-size: 10px; }

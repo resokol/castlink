@@ -48,6 +48,9 @@ export class HybridOutputState {
     }
     return result;
   }
+  modeRequested(scope:string,guest:string,now=Date.now()){
+    this.prune(now);return this.modes.get(this.key(scope,guest))?.enabled===true;
+  }
   modeStatus(scope:string,guest:string,guestSid:string,studioSid:string,now=Date.now()){
     this.prune(now);
     const mode=this.modes.get(this.key(scope,guest));

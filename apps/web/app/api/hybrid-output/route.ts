@@ -1,3 +1,4 @@
+import { TrackSource } from "livekit-server-sdk";
 import { NextRequest,NextResponse } from "next/server";
 import { remotePcPrincipal,remotePcReader,remotePcRoomClient } from "@/lib/remote-pc-access";
 import { mediaRoomName,validateStudioId } from "@/lib/studio-scope";
@@ -41,7 +42,7 @@ export async function POST(request:NextRequest){
       hybridOutputState.setMode(actor,guest,target.sid,body.enabled,body.revision,Date.now(),body.enabled?body.attempt:undefined);return response({ok:true});
     }
     if(body.action==="diagnostics"&&actor.role==="studio")return response({outputs:readOutputDiagnostics(mediaRoom,guest,outs)});
-    if(body.action==="poll"&&actor.role==="output"&&body.diagnostic)saveOutputDiagnostic(mediaRoom,guest,actual.sid,body.diagnostic);
+    if(body.action==="poll"&&actor.role==="output"&&body.diagnostic)saveOutputDiagnostic(mediaRoom,guest,actual.sid,body.diagnostic,Date.now(),{receiver:actual.identity,videoSid:target.tracks.find(t=>t.source===TrackSource.CAMERA&&!t.muted)?.sid,audioSid:target.tracks.find(t=>t.source===TrackSource.MICROPHONE&&!t.muted)?.sid});
     if(body.action==="poll")return response({sessions:hybridOutputState.poll(actor,guest,target.sid,studio.sid,outs),state:hybridOutputState.modeStatus(mediaRoom,guest,target.sid,studio.sid)});
     if(body.action==="failure"&&actor.role==="guest"&&typeof body.id==="string"&&guestFailureReasons.includes(body.reason)){
       hybridOutputState.guestFailure(actor,guest,target.sid,studio.sid,body.id,body.reason);return response({ok:true});

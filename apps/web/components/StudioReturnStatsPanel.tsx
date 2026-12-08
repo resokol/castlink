@@ -1,4 +1,5 @@
 "use client";
+import { formatBitrate } from "@/lib/bitrate-format";
 
 import { useI18n } from "@/components/I18nProvider";
 import { translateWorkspaceMessage } from "@/lib/i18n/workspaces";
@@ -76,8 +77,8 @@ export function StudioReturnStatsPanel({
       <div className="return-stat-grid">
         <span><b>{t("Разрешение")}</b><strong>{hasSample ? stats.resolution : "—"}</strong></span>
         <span><b>{t("Частота кадров")}</b><strong>{hasSample ? `${stats.fps} fps` : "—"}</strong></span>
-        <span><b>{t("Измеренный видеобитрейт")}</b><strong>{hasSample ? t("{videoKbps} кбит/с", { videoKbps: stats.videoKbps }) : "—"}</strong></span>
-        <span><b>{t("Аудиобитрейт")}</b><strong>{hasSample ? t("{audioKbps} кбит/с", { audioKbps: stats.audioKbps }) : "—"}</strong></span>
+        <span><b>{t("Измеренный видеобитрейт")}</b><strong>{hasSample ? formatBitrate(stats.videoKbps,locale,{kbps:t("кбит/с"),mbps:t("Мбит/с")}) : "—"}</strong></span>
+        <span><b>{t("Аудиобитрейт")}</b><strong>{hasSample ? formatBitrate(stats.audioKbps,locale,{kbps:t("кбит/с"),mbps:t("Мбит/с")}) : "—"}</strong></span>
       </div>
       <div className="bitrate-chart" aria-label={t("Видеобитрейт: последние 60 замеров, шкала до 25 000 кбит/с")}>
         <div><b>{t("Измеренный видеобитрейт")}</b> <small>{t(graphSource === "watch" ? "По ссылке /watch" : "В комнату")}</small></div>
@@ -100,7 +101,7 @@ export function StudioReturnStatsPanel({
     </div>
     <div className="return-output-controls">
       <label>{t("Частота кадров")}<select aria-label={t("Частота кадров студии")} disabled={!clientReady || airBusy} value={fps} onChange={event => onQualityChange(Number(event.target.value) as StudioFrameRate, bitrate)}>{STUDIO_FRAME_RATES.map(value => <option key={value} value={value}>{value} FPS</option>)}</select></label>
-      <label>{t("Общий лимит видеобитрейта (эфир и ссылка)")}<select aria-label={t("Общий лимит видеобитрейта (эфир и ссылка)")} disabled={!clientReady || airBusy} value={bitrate} onChange={event => onQualityChange(fps, Number(event.target.value))}>{videoBitrateOptions(bitrate).map(value => <option key={value} value={value}>{value.toLocaleString(locale)} {t("кбит/с")}</option>)}</select></label>
+      <label>{t("Общий лимит видеобитрейта (эфир и ссылка)")}<select aria-label={t("Общий лимит видеобитрейта (эфир и ссылка)")} disabled={!clientReady || airBusy} value={bitrate} onChange={event => onQualityChange(fps, Number(event.target.value))}>{videoBitrateOptions(bitrate).map(value => <option key={value} value={value}>{formatBitrate(value,locale,{kbps:t("кбит/с"),mbps:t("Мбит/с")})}</option>)}</select></label>
       <StudioVideoModeControls h265Supported={h265Supported} videoCodec={videoCodec} simulcast={simulcast} disabled={!clientReady || airBusy || onAir} onChange={onVideoModeChange} showHelp={false} />
     </div>
 

@@ -1480,6 +1480,11 @@ export const workspacesMessages: Record<string, readonly [string, string]> = {
     "Participant bitrate: {name}",
     "参与者码率：{name}"
   ],
+  "Мбит/с": ["Mbps", "兆比特/秒"],
+  "Видео карточки": ["Preview video", "预览视频"],
+  "Аудио студии": ["Studio audio", "演播室音频"],
+  "Приём камеры в карточке студии": ["Camera reception in the studio preview", "演播室预览摄像头接收"],
+  "Приём микрофона в студии": ["Microphone reception in the studio", "演播室麦克风接收"],
   "кбит/с": [
     "kbps",
     "千比特/秒"
