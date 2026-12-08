@@ -37,7 +37,7 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
   const abort=new AbortController(),peers=new Map<string,{peer:HybridMediaPeer;accepted:boolean;tracks:DirectMediaTracks;sourceSid:string;outputSid:string;localIce:RTCIceCandidateInit[];sentIce:number;remoteIce:number;descriptionSent:boolean}>(),seen=new Set<string>();
   let timer:ReturnType<typeof setTimeout>|undefined,lastConfirmed=0,lastDiagnostic=0;
   const request=(body:Record<string,unknown>)=>hybridOutputRequest(room,scope,guestIdentity(),body,abort.signal);
-  const close=(id:string,reason?:DirectMediaReason)=>{const s=peers.get(id);if(!s)return;peers.delete(id);s.peer.close();if(role!=="guest")clearDirectStats(room,guestIdentity());if(role==="output")onStream?.();if(role==="studio"&&!abort.signal.aborted)onMonitor?.(guestIdentity(),"fallback",undefined,reason);if(role==="guest"&&reason&&!abort.signal.aborted)void request({action:"failure",id,reason}).catch(()=>{});if(role==="guest"&&s.outputSid===room.remoteParticipants.get("studio-panel-main")?.sid)onMonitor?.("studio-panel-main","fallback",undefined,reason);};
+  const close=(id:string,reason?:DirectMediaReason)=>{const s=peers.get(id);if(!s)return;peers.delete(id);const detail=reason?(s.peer.failureDetail||s.peer.describeFailure()):undefined;s.peer.close();if(role!=="guest")clearDirectStats(room,guestIdentity());if(role==="output")onStream?.();if(reason&&!abort.signal.aborted)void hybridOutputRequest(room,scope,guestIdentity(),{action:"failure",id,reason,detail}).catch(()=>{});if(role==="studio"&&!abort.signal.aborted)onMonitor?.(guestIdentity(),"fallback",undefined,reason);if(role==="guest"&&s.outputSid===room.remoteParticipants.get("studio-panel-main")?.sid)onMonitor?.("studio-panel-main","fallback",undefined,reason);};
   const clear=(reason?:DirectMediaReason)=>{for(const id of peers.keys())close(id,reason);};
   const allowed=()=>!abort.signal.aborted&&authorized()&&room.state==="connected";
 
@@ -53,7 +53,7 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
       for(const session of sessions){
         if(session.failure){
           if(role==="studio"){onMonitor?.(guestIdentity(),"fallback",undefined,session.failure);return;}
-          if(role==="output")close(session.id,session.failure);
+          close(session.id);
           continue;
         }
         const current=peers.get(session.id);

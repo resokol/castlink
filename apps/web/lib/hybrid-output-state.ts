@@ -62,7 +62,22 @@ export class HybridOutputState {
     if(actor.role!=="guest"||actor.identity!==guest||actor.sid!==guestSid||!mode?.enabled||mode.guestSid!==guestSid||mode.studioSid!==studioSid||!guestFailureReasons.includes(reason))throw Error("Forbidden");
     const session=[...this.sessions.entries()].find(([k,s])=>k===this.sessionKey(actor.scope,guest,s.outputSid)&&s.id===id&&s.generation===mode.generation)?.[1];
     if(!session)throw Error("Expired");
-    session.failure=reason;
+    session.failure??=reason;
+  }
+  receiverFailure(actor:OutputActor,guest:string,guestSid:string,studioSid:string,id:string,reason:GuestFailureReason,now=Date.now()){
+    this.prune(now);
+    const mode=this.modes.get(this.key(actor.scope,guest));
+    if(!mode?.enabled||mode.guestSid!==guestSid||mode.studioSid!==studioSid||!guestFailureReasons.includes(reason))throw Error("Forbidden");
+    const s=this.sessions.get(this.sessionKey(actor.scope,guest,actor.sid));
+    if(!s||s.id!==id||s.generation!==mode.generation||s.outputIdentity!==actor.identity||s.guestSid!==guestSid||
+      !((actor.role==="studio"&&actor.sid===studioSid&&actor.identity==="studio-panel-main")||(actor.role==="output"&&actor.target===guest)))throw Error("Forbidden");
+    s.failure??=reason;
+  }
+  retryStudio(actor:OutputActor,guest:string,guestSid:string,studioSid:string,now=Date.now()){
+    this.prune(now);
+    const mode=this.modes.get(this.key(actor.scope,guest));
+    if(actor.role!=="studio"||actor.identity!=="studio-panel-main"||actor.sid!==studioSid||!mode?.enabled||mode.guestSid!==guestSid||mode.studioSid!==studioSid)throw Error("Forbidden");
+    this.sessions.delete(this.sessionKey(actor.scope,guest,studioSid));
   }
   candidates(actor:OutputActor,guest:string,guestSid:string,studioSid:string,id:string,batch:unknown,now=Date.now()){
     this.prune(now);

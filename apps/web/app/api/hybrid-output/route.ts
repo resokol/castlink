@@ -19,7 +19,7 @@ export async function POST(request:NextRequest){
   let stage="request";
   try{
     const raw=await request.text();if(raw.length>18000)return denied("size",413);
-    const body=JSON.parse(raw);if(["mode","poll","signal","candidates","failure","diagnostics"].includes(body.action))stage=body.action;const studioId=validateStudioId(body.studioId),room=body.room,guest=body.guest;
+    const body=JSON.parse(raw);if(["mode","poll","signal","candidates","failure","diagnostics","retry-studio"].includes(body.action))stage=body.action;const studioId=validateStudioId(body.studioId),room=body.room,guest=body.guest;
     if(!validStudioRoom(room)||typeof guest!=="string"||!/^guest-[A-Za-z0-9_-]{1,128}$/.test(guest))return denied("request",400);
     const scope={studioId,room},mediaRoom=mediaRoomName(studioId,room);
     const principal=await remotePcPrincipal(request,scope),reader=principal?null:await remotePcReader(request,scope);
@@ -45,8 +45,26 @@ export async function POST(request:NextRequest){
     if(body.action==="diagnostics"&&actor.role==="studio")return response({outputs:readOutputDiagnostics(mediaRoom,guest,outs)});
     if(body.action==="poll"&&actor.role==="output"&&body.diagnostic)saveOutputDiagnostic(mediaRoom,guest,actual.sid,body.diagnostic,Date.now(),{receiver:actual.identity,videoSid:target.tracks.find(t=>t.source===TrackSource.CAMERA&&!t.muted)?.sid,audioSid:target.tracks.find(t=>t.source===TrackSource.MICROPHONE&&!t.muted)?.sid});
     if(body.action==="poll")return response({sessions:hybridOutputState.poll(actor,guest,target.sid,studio.sid,outs),state:hybridOutputState.modeStatus(mediaRoom,guest,target.sid,studio.sid)});
-    if(body.action==="failure"&&actor.role==="guest"&&typeof body.id==="string"&&guestFailureReasons.includes(body.reason)){
-      hybridOutputState.guestFailure(actor,guest,target.sid,studio.sid,body.id,body.reason);return response({ok:true});
+    if(body.action==="retry-studio"&&actor.role==="studio"){
+      hybridOutputState.retryStudio(actor,guest,target.sid,studio.sid);return response({ok:true});
+    }
+    if(body.action==="failure"&&typeof body.id==="string"&&guestFailureReasons.includes(body.reason)){
+      if(actor.role==="guest")hybridOutputState.guestFailure(actor,guest,target.sid,studio.sid,body.id,body.reason);
+      else hybridOutputState.receiverFailure(actor,guest,target.sid,studio.sid,body.id,body.reason);
+      // Fixed coarse values, no SDP, addresses, identifiers or credentials.
+      const detail=body.detail||{},pick=(value:unknown,allowed:readonly string[])=>typeof value==="string"&&allowed.includes(value)?value:null;
+      const now=Date.now(),logKey="failure:"+actor.role+":"+body.reason;
+      if(now-(lastLog.get(logKey)||0)>2000){
+        lastLog.set(logKey,now);
+        console.warn(JSON.stringify({event:"hybrid-output.peer-failure",role:actor.role,reason:body.reason,
+          connection:pick(detail.connection,["new","connecting","connected","disconnected","failed","closed"]),
+          ice:pick(detail.ice,["new","checking","connected","completed","disconnected","failed","closed"]),
+          gathering:pick(detail.gathering,["new","gathering","complete"]),
+          phase:pick(detail.phase,["negotiation","gather","answer","connect","media"]),
+          local:pick(detail.local,["host","srflx","prflx","relay"]),remote:pick(detail.remote,["host","srflx","prflx","relay"]),
+          wasDirect:detail.wasDirect===true,elapsedMs:typeof detail.elapsedMs==="number"&&Number.isFinite(detail.elapsedMs)?Math.max(0,Math.min(86400000,Math.round(detail.elapsedMs))):null}));
+      }
+      return response({ok:true});
     }
     if(body.action==="candidates"&&typeof body.id==="string"){
       hybridOutputState.candidates(actor,guest,target.sid,studio.sid,body.id,body.candidates);return response({ok:true});

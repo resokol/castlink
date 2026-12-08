@@ -9,6 +9,7 @@ export type DirectMediaKind = "audio" | "video";
 export type DirectMediaTracks = Partial<Record<DirectMediaKind, MediaStreamTrack>>;
 export type DirectMediaStatus = "preparing" | "direct" | "fallback" | "closed";
 export type DirectMediaReason = "timeout" | "gather-timeout" | "answer-timeout" | "connect-timeout" | "media-timeout" | "signal-auth" | "signal-http" | "signal-mode" | "ice" | "relay" | "stalled" | "negotiation" | "permission" | "playback";
+export type DirectFailureDetail={connection:string;ice:string;gathering:string;phase:string;wasDirect:boolean;elapsedMs:number;local:string|null;remote:string|null};
 export type DirectMediaOptions = {
   configuration: RTCConfiguration;
   /** Expected active incoming kinds; intentional off is not a failure. */
@@ -56,6 +57,12 @@ export class HybridMediaPeer {
   readonly connection: RTCPeerConnection;
   readonly stream = new MediaStream();
   private status: DirectMediaStatus = "preparing";
+  private createdAt=Date.now();
+  private pairTypes:{local:string|null;remote:string|null}={local:null,remote:null};
+  failureDetail?:DirectFailureDetail;
+  describeFailure():DirectFailureDetail{
+    return {connection:this.connection.connectionState,ice:this.connection.iceConnectionState,gathering:this.connection.iceGatheringState,phase:this.phase,wasDirect:this.status==="direct",elapsedMs:Date.now()-this.createdAt,...this.pairTypes};
+  }
   private senders = new Map<DirectMediaKind, RTCRtpSender>();
   private deadline: ReturnType<typeof setTimeout> | undefined;
   private sampleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -207,6 +214,11 @@ export class HybridMediaPeer {
       if (this.terminal()) return;
       this.statsErrors=0;
       const sample = readDirectMediaSample(report);
+      report.forEach(s=>{
+        if(s.type!=="transport"||!s.selectedCandidatePairId)return;
+        const pair=report.get(s.selectedCandidatePairId);
+        this.pairTypes={local:report.get(pair?.localCandidateId)?.candidateType??null,remote:report.get(pair?.remoteCandidateId)?.candidateType??null};
+      });
       try{this.options.onStats?.(report);}catch{/* Diagnostics must not affect transport. */}
       if (sample.relay) { this.fail("relay"); return; }
       if(this.connection.connectionState === "connected" && (this.phase === "connect" || this.phase === "answer")) this.phase = "media";
@@ -241,6 +253,7 @@ export class HybridMediaPeer {
   }
   fail(reason: DirectMediaReason) {
     if (this.terminal()) return;
+    this.failureDetail=this.describeFailure();
     this.status = "fallback"; this.dispose(); this.options.onStatus("fallback", reason);
   }
   close() {

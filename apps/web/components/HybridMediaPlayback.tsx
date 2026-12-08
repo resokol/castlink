@@ -60,6 +60,6 @@ export function HybridAudio({views,preferences,output,listenGain=100,selected,on
   return <div style={{display:"none"}}>{Object.entries(views).map(([identity,view])=>{
     const track=view.state==="direct"?view.stream?.getAudioTracks()[0]:undefined;
     const p=preferences[identity]??defaultMonitor;
-    return track&&<DirectAudio key={identity} identity={identity} track={track} preference={{...p,volume:p.volume*listenGain/100}} output={output} selected={!!selected[identity]} onSelected={onSelected} onFailure={onFailure}/>;
+    return track&&track.readyState==="live"&&!track.muted&&<DirectAudio key={identity} identity={identity} track={track} preference={{...p,volume:p.volume*listenGain/100}} output={output} selected={!!selected[identity]} onSelected={onSelected} onFailure={onFailure}/>;
   })}</div>;
 }
