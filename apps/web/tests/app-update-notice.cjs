@@ -33,12 +33,16 @@ global.setInterval = fn => { interval = fn; return 1; }; global.clearInterval = 
 let serverVersion = 'release-a', offline = false;
 global.fetch = async (url, options) => { requests.push({ url, options }); if (offline) throw Error('offline'); return { ok: true, json: async () => ({ version: serverVersion }) }; };
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function render() { cursor = 0; const tree = AppUpdateNotice(); while (effects.length) effects.shift()(); return tree; }
+function render(props) { cursor = 0; const tree = AppUpdateNotice(props); while (effects.length) effects.shift()(); return tree; }
 function nodes(node) { if (!node || typeof node !== 'object') return []; if (Array.isArray(node)) return node.flatMap(nodes); return [node, ...nodes(node.props?.children)]; }
 function button(tree, text) { return nodes(tree).find(node => node.type === 'button' && node.props.children === text); }
 (async () => {
   render(); await settle(); let tree = render();
   assert.ok(!button(tree, 'Обновить приложение'));
+  let toggles=0;const dock=render({transportAction:{open:false,toggle:()=>toggles++}});
+  const actionRow=nodes(dock).find(n=>n.props?.className==='app-version-actions');
+  const first=actionRow.props.children[0];assert.equal(first.type,'button');assert.equal(first.props['aria-expanded'],false);assert.equal(first.props['aria-controls'],'studio-transport-diagnostics');first.props.onClick();assert.equal(toggles,1);
+  assert.ok(!nodes(render()).some(n=>n.props?.['aria-controls']==='studio-transport-diagnostics'),'other pages have no diagnostics control');
   assert.equal(requests[0].options.cache, 'no-store');
   serverVersion = 'release-b'; interval(); await settle(); tree = render();
   assert.ok(button(tree, 'Обновить приложение'));
