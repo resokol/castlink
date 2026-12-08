@@ -1,4 +1,5 @@
 "use client";
+import { TransportDiagnosticsPanel } from "@/components/TransportDiagnosticsPanel";
 import { StudioConsolePopover } from "./StudioConsolePopover";
 import { StudioConsoleIcon } from "./StudioConsoleIcon";
 import { sessionHttpBearer } from "../lib/session-http-bearer";
@@ -74,7 +75,7 @@ import { bindStudioRoomLifecycle } from "@/lib/studio-room-lifecycle";
 import { toggleElementFullscreen } from "@/lib/fullscreen";
 import { readGuestReceiveBitrate, type GuestReceiveCounters, type OutputRateSnapshot } from "@/lib/guest-receive-bitrate";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AudioPresets, Room, RoomEvent, Track, type LocalAudioTrack, type LocalVideoTrack, type RemoteAudioTrack, type RemoteVideoTrack, type RemoteTrackPublication } from "livekit-client";
 
 type GuestStat = {
@@ -453,6 +454,9 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
   studioRoleRef.current = studioRole;
   const transferLeavingRef = useRef(false);
   const hybrid = useHybridMedia(room, studioRole === "primary" && !studioOnly,{studioId,roomName,token:sessionToken,role:"studio"});
+  const [transportOpen,setTransportOpen]=useState(false);
+  const toggleTransport=useCallback(()=>setTransportOpen(v=>!v),[]);
+  const closeTransport=useCallback(()=>setTransportOpen(false),[]);
   const [studioClientId, setStudioClientId] = useState("");
   const [studioEpoch, setStudioEpoch] = useState(0);
   const chatRefreshParams = new URLSearchParams({ studioId, room: roomName, role: studioRole === "primary" ? "studio-panel" : "studio-moderator", clientId: studioClientId });
@@ -1869,7 +1873,8 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
         <ServerConnections room={roomName} studioId={studioId} onChange={() => setTransferRefresh(value => value + 1)} />
       </section>}
       {studioRole === "moderator" && activeTab === "studio" && <p className="transfer-notice" role="status">{translateWorkspaceMessage(t, reserveStatusText(sessionTransfer.view))}</p>}
-      <AppFooterSlot />
+      {activeTab==="studio"&&hybrid.enabled&&transportOpen&&sessionToken&&<TransportDiagnosticsPanel room={room} studioId={studioId} roomName={roomName} token={sessionToken} guests={guests} audio={hybrid.selectedAudio} onClose={closeTransport}/>}
+      <AppFooterSlot transportAction={activeTab==="studio"&&hybrid.enabled?{open:transportOpen,toggle:toggleTransport}:undefined} />
       </div>
 
 

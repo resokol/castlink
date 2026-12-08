@@ -1,4 +1,5 @@
 "use client";
+import {noteSelectedVideo} from "@/lib/transport-diagnostics";
 import { useEffect, useRef, useState } from "react";
 import type { HybridView } from "@/lib/use-hybrid-media";
 import { useVideoRotation } from "@/lib/video-rotation";
@@ -26,6 +27,7 @@ export function HybridVideo({ room, identity, view, enabled = true, studioImage 
     void node.play().then(ready,failed);
     return () => { active=false; node.removeEventListener("playing",ready);node.removeEventListener("error",failed);track.removeEventListener("ended",failed);track.removeEventListener("mute",muted);node.srcObject=null; };
   }, [track,enabled,identity,onFailure]);
+  useEffect(()=>{noteSelectedVideo(room,identity,!!track&&enabled&&playing);return()=>noteSelectedVideo(room,identity,false);},[room,identity,track,enabled,playing]);
   if (!track || !enabled) return null;
   return <video ref={ref} autoPlay playsInline muted aria-label="P2P" style={{position:"absolute",inset:0,width:"100%",height:"100%",objectFit:"contain",background:"black",zIndex:1,visibility:playing?"visible":"hidden",pointerEvents:"none"}} />;
 }

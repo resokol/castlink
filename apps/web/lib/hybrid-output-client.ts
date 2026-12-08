@@ -3,6 +3,7 @@ import { Room, Track } from "livekit-client";
 import { HybridMediaPeer,type DirectMediaTracks,type DirectMediaKind,type DirectMediaReason,type DirectMediaStatus } from "./hybrid-media-peer";
 import { sessionHttpBearer } from "./session-http-bearer";
 import { guestVideoBitrate } from "./video-quality";
+import {cacheDirectStats,clearDirectStats,directSampler,type TransportSnapshot} from "./transport-diagnostics";
 import { hybridExperimentEnabled } from "./hybrid-feature";
 
 export type HybridOutputScope={studioId:string;room:string;token:()=>string|undefined};
@@ -31,19 +32,21 @@ function publicationTracks(room:Room):DirectMediaTracks{
   return tracks;
 }
 export type HybridOutputController = (()=>void)&{reject:(identity?:string)=>void};
-export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"guest"|"output"|"studio",guestIdentity:()=>string,authorized:()=>boolean,onStream?:(stream?:MediaStream)=>void,onMonitor?:(identity:string,state:DirectMediaStatus,stream?:MediaStream,reason?:DirectMediaReason)=>void):HybridOutputController{
+export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"guest"|"output"|"studio",guestIdentity:()=>string,authorized:()=>boolean,onStream?:(stream?:MediaStream)=>void,onMonitor?:(identity:string,state:DirectMediaStatus,stream?:MediaStream,reason?:DirectMediaReason)=>void,diagnostics?:()=>TransportSnapshot):HybridOutputController{
   if(!hybridExperimentEnabled(location.hostname))return Object.assign(()=>{},{reject:()=>{}});
   const abort=new AbortController(),peers=new Map<string,{peer:HybridMediaPeer;accepted:boolean;tracks:DirectMediaTracks;sourceSid:string;outputSid:string;localIce:RTCIceCandidateInit[];sentIce:number;remoteIce:number;descriptionSent:boolean}>(),seen=new Set<string>();
-  let timer:ReturnType<typeof setTimeout>|undefined,lastConfirmed=0;
+  let timer:ReturnType<typeof setTimeout>|undefined,lastConfirmed=0,lastDiagnostic=0;
   const request=(body:Record<string,unknown>)=>hybridOutputRequest(room,scope,guestIdentity(),body,abort.signal);
-  const close=(id:string,reason?:DirectMediaReason)=>{const s=peers.get(id);if(!s)return;peers.delete(id);s.peer.close();if(role==="output")onStream?.();if(role==="studio"&&!abort.signal.aborted)onMonitor?.(guestIdentity(),"fallback",undefined,reason);if(role==="guest"&&reason&&!abort.signal.aborted)void request({action:"failure",id,reason}).catch(()=>{});if(role==="guest"&&s.outputSid===room.remoteParticipants.get("studio-panel-main")?.sid)onMonitor?.("studio-panel-main","fallback",undefined,reason);};
+  const close=(id:string,reason?:DirectMediaReason)=>{const s=peers.get(id);if(!s)return;peers.delete(id);s.peer.close();if(role!=="guest")clearDirectStats(room,guestIdentity());if(role==="output")onStream?.();if(role==="studio"&&!abort.signal.aborted)onMonitor?.(guestIdentity(),"fallback",undefined,reason);if(role==="guest"&&reason&&!abort.signal.aborted)void request({action:"failure",id,reason}).catch(()=>{});if(role==="guest"&&s.outputSid===room.remoteParticipants.get("studio-panel-main")?.sid)onMonitor?.("studio-panel-main","fallback",undefined,reason);};
   const clear=()=>{for(const id of peers.keys())close(id);};
   const allowed=()=>!abort.signal.aborted&&authorized()&&room.state==="connected";
 
   async function poll(){
     try{
       if(!allowed()||!guestIdentity()){clear();return;}
-      const data=await request({action:"poll"});if(!allowed())return;lastConfirmed=Date.now();
+      let diagnostic:TransportSnapshot|undefined;
+      if(role==="output"&&diagnostics&&Date.now()-lastDiagnostic>=1800){lastDiagnostic=Date.now();try{diagnostic=diagnostics();}catch{}}
+      const data=await request({action:"poll",...(diagnostic?{diagnostic}:{})});if(!allowed())return;lastConfirmed=Date.now();
       const sessions=(data.sessions||[]) as Negotiation[];
       const ids=new Set(sessions.map(s=>s.id));
       for(const id of peers.keys())if(!ids.has(id))close(id);
@@ -84,7 +87,8 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
         const sourceSignature=()=>JSON.stringify(expected().map(kind=>[kind,room.remoteParticipants.get(remoteIdentity)?.getTrackPublication(sources[kind])?.trackSid]));
         const signature=sourceSignature();
         const localIce:RTCIceCandidateInit[]=[];
-        const peer=new HybridMediaPeer({configuration:config,expected,onIceCandidate:c=>{
+        const sampleDirect=directSampler();
+        const peer=new HybridMediaPeer({configuration:config,expected,...(role!=="guest"?{onStats:(report:RTCStatsReport)=>cacheDirectStats(room,guestIdentity(),sampleDirect(report))}:{}),onIceCandidate:c=>{
           if(localIce.length<64)localIce.push({candidate:c.candidate,sdpMid:c.sdpMid??null,sdpMLineIndex:c.sdpMLineIndex??null,usernameFragment:c.usernameFragment??null});
         },...(role==="guest"?{videoMaxBitrate:guestVideoBitrate(room.localParticipant.metadata)*1000}:{}),allowed:()=>allowed()&&Date.now()-lastConfirmed<6000&&room.localParticipant.sid===localSid&&room.remoteParticipants.get(remoteIdentity)?.sid===remoteSid&&sourceSignature()===signature&&kinds.every(kind=>role==="output"||publicationTracks(room)[kind]===tracks[kind]),onStatus:(state,reason)=>{if(state==="direct"){if(role==="output")onStream?.(peer.stream);if(monitor)onMonitor?.(remoteIdentity,"direct",peer.stream);}if(state==="fallback")close(session.id,reason);}});
         const entry={peer,accepted:false,tracks,sourceSid:session.guestSid,outputSid:session.outputSid,localIce,sentIce:0,remoteIce:0,descriptionSent:false};

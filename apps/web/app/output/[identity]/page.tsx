@@ -3,6 +3,7 @@ import { remotePcOutputMatches } from '@/lib/remote-pc-sources';
 import { REMOTE_PC_ENDPOINT, REMOTE_PC_PURPOSE, type RemotePcSource } from '@/lib/remote-pc-protocol';
 import { useI18n } from "@/components/I18nProvider";
 import { useVideoRotation } from "@/lib/video-rotation";
+import { transportSnapshot } from "@/lib/transport-diagnostics";
 import { hybridExperimentEnabled } from "@/lib/hybrid-feature";
 import { startHybridOutputClient, type HybridOutputController } from "@/lib/hybrid-output-client";
 import { createHybridOutputPlayback } from "@/lib/hybrid-output-playback";
@@ -70,8 +71,8 @@ export default function OutputPage() {
     const canPlay = () => !disposed && !stopped && room.state === ConnectionState.Connected;
     let stopTelemetry: (() => void) | undefined;
     const bindings = createOutputTrackBindings(() => videoRef.current, () => audioRef.current);
-    let stopDirect:HybridOutputController|undefined;
-    const direct=sourceMode==="camera"&&hybridExperimentEnabled(window.location?.hostname)?createHybridOutputPlayback(()=>directVideoRef.current,()=>directAudioRef.current,()=>videoRef.current,active=>bindings.setDirectAudio(active),()=>{stopDirect?.reject();},route=>{if(!disposed)setTransport(route);}):undefined;
+    let stopDirect:HybridOutputController|undefined;let selectedRoute={video:false,audio:false};
+    const direct=sourceMode==="camera"&&hybridExperimentEnabled(window.location?.hostname)?createHybridOutputPlayback(()=>directVideoRef.current,()=>directAudioRef.current,()=>videoRef.current,active=>bindings.setDirectAudio(active),()=>{stopDirect?.reject();},route=>{selectedRoute={video:route.video==="P2P",audio:route.audio==="P2P"};if(!disposed)setTransport(route);}):undefined;
     const clearFeed = () => { direct?.clear();bindings.clear(); setStatus(""); setAudioStatus(""); };
     const resumePlayback = (reset = false, reason: "paused" | "manual" | "room-reconnected" = "paused") => {
       if (!canPlay()) return;
@@ -201,7 +202,7 @@ export default function OutputPage() {
         stopTelemetry = startRoomTelemetry(room, roomName, token, undefined, access, () => bindings.inspectAudio());
         void room.startAudio().catch(() => undefined);
         restoreTarget();
-        if(direct)stopDirect=startHybridOutputClient(room,{studioId,room:roomName,token:()=>token},"output",()=>identity,canPlay,stream=>{void direct?.select(stream);});
+        if(direct)stopDirect=startHybridOutputClient(room,{studioId,room:roomName,token:()=>token},"output",()=>identity,canPlay,stream=>{void direct?.select(stream);},undefined,()=>transportSnapshot(room,identity,selectedRoute));
         if (sourceMode === "screen") {
           sourceAbort = new AbortController();
           void pollSources(token, sourceAbort.signal);

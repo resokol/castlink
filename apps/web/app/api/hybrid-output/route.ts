@@ -3,6 +3,7 @@ import { remotePcPrincipal,remotePcReader,remotePcRoomClient } from "@/lib/remot
 import { mediaRoomName,validateStudioId } from "@/lib/studio-scope";
 import { readStudioState,validStudioRoom } from "@/lib/studio-control";
 import { hybridOutputState,guestFailureReasons,type OutputActor } from "@/lib/hybrid-output-state";
+import {saveOutputDiagnostic,readOutputDiagnostics} from "@/lib/transport-diagnostics-store";
 import { sameOrigin } from "@/lib/access";
 
 const response=(body:unknown,status=200)=>NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});
@@ -39,6 +40,8 @@ export async function POST(request:NextRequest){
     if(body.action==="mode"&&actor.role==="studio"&&typeof body.enabled==="boolean"&&Number.isSafeInteger(body.revision)&&body.revision>0&&(!body.enabled||typeof body.attempt==="string"&&/^[0-9a-f-]{36}$/.test(body.attempt))){
       hybridOutputState.setMode(actor,guest,target.sid,body.enabled,body.revision,Date.now(),body.enabled?body.attempt:undefined);return response({ok:true});
     }
+    if(body.action==="diagnostics"&&actor.role==="studio")return response({outputs:readOutputDiagnostics(mediaRoom,guest,outs)});
+    if(body.action==="poll"&&actor.role==="output"&&body.diagnostic)saveOutputDiagnostic(mediaRoom,guest,actual.sid,body.diagnostic);
     if(body.action==="poll")return response({sessions:hybridOutputState.poll(actor,guest,target.sid,studio.sid,outs),state:hybridOutputState.modeStatus(mediaRoom,guest,target.sid,studio.sid)});
     if(body.action==="failure"&&actor.role==="guest"&&typeof body.id==="string"&&guestFailureReasons.includes(body.reason)){
       hybridOutputState.guestFailure(actor,guest,target.sid,studio.sid,body.id,body.reason);return response({ok:true});

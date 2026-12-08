@@ -20,6 +20,7 @@ export type DirectMediaOptions = {
   stallSamples?: number;
   videoMaxBitrate?: number;
   /** Omit to retain the complete-SDP negotiation used by older callers. */
+  onStats?: (report:RTCStatsReport)=>void;
   onIceCandidate?: (candidate: RTCIceCandidateInit) => void;
 };
 const kinds: readonly DirectMediaKind[] = ["video", "audio"];
@@ -192,8 +193,10 @@ export class HybridMediaPeer {
     if (this.terminal()) return;
     try {
       if (!this.options.allowed()) { this.fail("permission"); return; }
-      const sample = readDirectMediaSample(await this.connection.getStats());
+      const report=await this.connection.getStats();
       if (this.terminal()) return;
+      const sample = readDirectMediaSample(report);
+      try{this.options.onStats?.(report);}catch{/* Diagnostics must not affect transport. */}
       if (sample.relay) { this.fail("relay"); return; }
       if(this.connection.connectionState === "connected" && (this.phase === "connect" || this.phase === "answer")) this.phase = "media";
       const expected = [...new Set(this.options.expected())].sort();

@@ -1,4 +1,5 @@
 "use client";
+import { cacheSfuStats } from "./transport-diagnostics";
 
 import { retainSessionHttpBearer, sessionHttpBearer } from "./session-http-bearer";
 import { refreshGuestResumeToken } from "./guest-resume";
@@ -204,7 +205,7 @@ export function startRoomTelemetry(room: Room, roomName: string, initialToken: s
       }
       for (const key of previous.keys()) if (!seen.has(key)) previous.delete(key);
       for (const key of previousAudio.keys()) if (!seen.has(key)) previousAudio.delete(key);
-      if (!stopped) await send({ ...base(), streams });
+      if (!stopped) { cacheSfuStats(room,streams); await send({ ...base(), streams }); }
     } catch { /* A telemetry failure must never interrupt the call. */ }
     finally { if (!stopped) timer = setTimeout(collect, Math.max(0, 2000 - (Date.now() - cycleStarted))); }
   };
