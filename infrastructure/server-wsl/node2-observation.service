@@ -1,0 +1,14 @@
+[Unit]
+Description=CastLink passive broadcast observation (14 days)
+After=local-fs.target
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/castlink/node2-observation.py
+Restart=on-failure
+RestartSec=10
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target

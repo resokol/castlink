@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { TokenVerifier } from "livekit-server-sdk";
 import { clearDisconnected, readAudioHistory, readRuntimeHistory, readVideoHistory, readHistory, saveSample } from "@/lib/telemetry-store";
 import { sanitizeAudioPlayback } from "@/lib/audio-diagnostics";
+import { sanitizeTransportHistory } from "@/lib/transport-diagnostics";
 import { sanitizeRuntimeDiagnostic } from "@/lib/runtime-diagnostics";
 import { sanitizeTelemetryStreams, telemetryMetric as metric, telemetryText as text } from "@/lib/telemetry-sanitize";
 import { roomDiagnosticsResponse } from "@/lib/room-diagnostics-export";
@@ -60,7 +61,11 @@ export async function POST(request: NextRequest) {
     const role: TelemetrySample["role"] = auth.identity.startsWith("studio-panel-") ? "studio" :
       auth.identity.startsWith("studio-moderator-") ? (auth.metadata.panelMode !== "moderator" && accessRole === "admin" ? "admin" : "moderator") :
       auth.identity.startsWith("output-") ? "output" : auth.identity.startsWith("monitor-") ? "monitor" : "guest";
-    await saveSample({ at: Date.now(), room: auth.mediaRoom, identity: auth.identity, name: text(data.name), session: data.session,
+    const selectedTransport = role === "studio" || role === "output" ? sanitizeTransportHistory(data.selectedTransport) : undefined;
+    const browserHealth = role === "guest" || role === "output" ? sanitizeRuntimeDiagnostic(data.browserHealth) : undefined;
+    if (browserHealth) delete browserHealth.media;
+    const disconnectReasons = ["UNKNOWN_REASON","CLIENT_INITIATED","DUPLICATE_IDENTITY","SERVER_SHUTDOWN","PARTICIPANT_REMOVED","ROOM_DELETED","STATE_MISMATCH","JOIN_FAILURE","MIGRATION","SIGNAL_CLOSE","ROOM_CLOSED","CONNECTION_TIMEOUT","MEDIA_FAILURE"];
+    await saveSample({ ...(selectedTransport ? { selectedTransport } : {}), ...(browserHealth ? { browserHealth } : {}), ...(disconnectReasons.includes(data.disconnectReason) ? { disconnectReason: data.disconnectReason } : {}), at: Date.now(), room: auth.mediaRoom, identity: auth.identity, name: text(data.name), session: data.session,
       role, state: text(data.state, 30), quality: text(data.quality, 30), reconnects: metric(data.reconnects, 100000) ?? 0,
       uptimeSec: metric(data.uptimeSec) ?? 0, streams, clientAt: metric(data.at, 1e15) ?? undefined,
       audioPlayback: sanitizeAudioPlayback(data.audioPlayback),

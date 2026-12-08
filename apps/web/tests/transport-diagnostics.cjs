@@ -48,3 +48,8 @@ assert.equal(formatBitrate(124),'124 кбит/с');
 assert.equal(formatBitrateRange(3330,4500),'3,33–4,50 Мбит/с');
 assert.equal(formatBitrateRange(800,1500),'800 кбит/с – 1,50 Мбит/с');
 console.log('PASS: actual selected receiver rates across shared route store, freshness, Russian bitrate formatting');
+
+const {sanitizeTransportHistory}=require('../lib/transport-diagnostics.ts');
+const record=sanitizeTransportHistory([{guest:'guest-a',sample:{...good,video:{...good.video,codec:'video/H264',freezeDuration:2,address:'192.0.2.5'}}},{guest:'guest-a',sample:good},{guest:'bad',sample:good}]);
+assert.equal(record.length,1);assert.equal(record[0].sample.video.codec,'video/H264');assert.equal(record[0].sample.video.freezeDuration,2);assert.ok(!JSON.stringify(record).includes('192.0.2.'));
+console.log('PASS: bounded selected route history preserves actual codec and freeze duration, excludes addresses');

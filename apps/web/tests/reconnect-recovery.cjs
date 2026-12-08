@@ -9,7 +9,9 @@ Module._extensions[".ts"] = (module, filename) => module._compile(ts.transpileMo
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 }).outputText, filename);
 
-const { initialRecoveryStatus, nextRecoveryStatus, recoveryBadge } = require("../lib/reconnect-status.ts");
+const { initialRecoveryStatus, nextRecoveryStatus, recoveryBadge, guestAutoRecoveryDelay } = require("../lib/reconnect-status.ts");
+for(const reason of ["STATE_MISMATCH","SIGNAL_CLOSE","CONNECTION_TIMEOUT","MEDIA_FAILURE","JOIN_FAILURE"]) assert.equal(guestAutoRecoveryDelay(reason,()=>0),2000);
+for(const reason of [undefined,"DUPLICATE_IDENTITY","PARTICIPANT_REMOVED","CLIENT_INITIATED","ROOM_DELETED","ROOM_CLOSED","UNKNOWN_REASON"]) assert.equal(guestAutoRecoveryDelay(reason),undefined);
 let state = initialRecoveryStatus();
 assert.equal(state.phase, "connecting");
 state = nextRecoveryStatus(state, "connect-success");

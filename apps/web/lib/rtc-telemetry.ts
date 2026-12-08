@@ -1,5 +1,5 @@
 "use client";
-import { cacheSfuStats } from "./transport-diagnostics";
+import { cacheSfuStats, type TransportHistoryRow } from "./transport-diagnostics";
 
 import { retainSessionHttpBearer, sessionHttpBearer } from "./session-http-bearer";
 import { refreshGuestResumeToken } from "./guest-resume";
@@ -10,7 +10,7 @@ import { readTrackStats } from "./media-stats";
 import { observePeerReport, type RtcpReportMarker } from "./rtcp-peer-report";
 import { videoDiagnostic, telemetryBody } from "./video-diagnostics";
 import { telemetryContext } from "./telemetry-context";
-import { Room, RoomEvent, Track, VideoQuality, type LocalAudioTrack } from "livekit-client";
+import { Room, RoomEvent, Track, VideoQuality, DisconnectReason, type LocalAudioTrack } from "livekit-client";
 import type { AudioPlaybackDiagnostic, StreamStat, TelemetrySample, StudioMediaDiagnostic } from "./telemetry-types";
 import { audioReceiveDiagnostic, sanitizeAudioPlayback, sanitizeAudioTrack, type AudioCounters } from "./audio-diagnostics";
 
@@ -52,7 +52,7 @@ export function rateDelta(previous: Counter | undefined, next: Counter) {
   return { bitrateKbps, lossPct: packets + lost > 0 ? Math.min(100, lost / (packets + lost) * 100) : null };
 }
 
-export function startRoomTelemetry(room: Room, roomName: string, initialToken: string, studioControl?: { clientId: string; epoch: number; role: "studio-panel" | "studio-moderator" }, viewAccess = "", playbackDiagnostic?: () => AudioPlaybackDiagnostic | undefined, mediaDiagnostic?: () => StudioMediaDiagnostic | undefined) {
+export function startRoomTelemetry(room: Room, roomName: string, initialToken: string, studioControl?: { clientId: string; epoch: number; role: "studio-panel" | "studio-moderator" }, viewAccess = "", playbackDiagnostic?: () => AudioPlaybackDiagnostic | undefined, mediaDiagnostic?: () => StudioMediaDiagnostic | undefined, transportDiagnostic?: () => TransportHistoryRow[]) {
   const scope = telemetryContext(initialToken, roomName);
   const httpBearer = retainSessionHttpBearer(initialToken);
   const renewed = roomTelemetryToken(room, initialToken);
@@ -67,11 +67,13 @@ export function startRoomTelemetry(room: Room, roomName: string, initialToken: s
   const identity = room.localParticipant.identity;
   const role: TelemetrySample["role"] = identity.startsWith("studio-panel-") ? "studio" :
     identity.startsWith("output-") ? "output" : identity.startsWith("monitor-") ? "monitor" : "guest";
+  const health = role === "guest" && identity.startsWith("guest-") || role === "output" ? startBrowserRuntimeDiagnostics(session, undefined, false) : undefined;
+  let disconnectReason: string | undefined;
   const beginRecovery = () => { if (!recovering) { reconnects++; for (const counter of previous.values()) delete counter.peer; } recovering = true; };
-  const onReconnect = () => { beginRecovery(); runtime?.event("reconnecting"); };
-  const onSignalReconnect = () => { beginRecovery(); runtime?.event("signal-reconnecting"); };
-  const onReconnected = () => { recovering = false; runtime?.event("reconnected"); };
-  const onDisconnected = () => { recovering = false; runtime?.event("disconnected"); };
+  const onReconnect = () => { beginRecovery(); runtime?.event("reconnecting"); health?.event("reconnecting"); };
+  const onSignalReconnect = () => { beginRecovery(); runtime?.event("signal-reconnecting"); health?.event("signal-reconnecting"); };
+  const onReconnected = () => { recovering = false; disconnectReason = undefined; runtime?.event("reconnected"); health?.event("reconnected"); };
+  const onDisconnected = (reason?: DisconnectReason) => { recovering = false; disconnectReason = reason === undefined ? "UNKNOWN_REASON" : DisconnectReason[reason]; runtime?.event("disconnected"); health?.event("disconnected"); if (!stopped) void send({ ...base(), state: "disconnected", streams: [] }, true).catch(() => undefined); };
   room.on(RoomEvent.Reconnecting, onReconnect);
   room.on(RoomEvent.SignalReconnecting, onSignalReconnect);
   room.on(RoomEvent.Reconnected, onReconnected);
@@ -83,7 +85,7 @@ export function startRoomTelemetry(room: Room, roomName: string, initialToken: s
     session, role, state: room.state, quality: room.localParticipant.connectionQuality,
     reconnects, uptimeSec: Math.round((Date.now() - started) / 1000),
     audioPlayback: playback(),
-    runtime: runtime?.snapshot(),
+    runtime: runtime?.snapshot(), browserHealth: health?.snapshot(), disconnectReason,
   });
   const send = (sample: TelemetrySample, keepalive = false) => fetch("/api/stats", {
     method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
@@ -205,7 +207,7 @@ export function startRoomTelemetry(room: Room, roomName: string, initialToken: s
       }
       for (const key of previous.keys()) if (!seen.has(key)) previous.delete(key);
       for (const key of previousAudio.keys()) if (!seen.has(key)) previousAudio.delete(key);
-      if (!stopped) { cacheSfuStats(room,streams); await send({ ...base(), streams }); }
+      if (!stopped) { cacheSfuStats(room,streams); let selectedTransport: TransportHistoryRow[] | undefined; try { selectedTransport = transportDiagnostic?.(); } catch {} await send({ ...base(), streams, selectedTransport }); }
     } catch { /* A telemetry failure must never interrupt the call. */ }
     finally { if (!stopped) timer = setTimeout(collect, Math.max(0, 2000 - (Date.now() - cycleStarted))); }
   };
@@ -213,7 +215,7 @@ export function startRoomTelemetry(room: Room, roomName: string, initialToken: s
   return () => {
     stopped = true;
     httpBearer.release();
-    runtime?.stop();
+    runtime?.stop(); health?.stop();
     if (timer) clearTimeout(timer);
     room.off(RoomEvent.Reconnecting, onReconnect);
     room.off(RoomEvent.SignalReconnecting, onSignalReconnect);

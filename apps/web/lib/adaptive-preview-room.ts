@@ -1,4 +1,4 @@
-import { Room, RoomEvent, TrackEvent, type RemoteTrackPublication, type RoomOptions, type TrackPublication } from "livekit-client";
+import { Room, RoomEvent, TrackEvent, LoggerNames, setLogLevel, type RemoteTrackPublication, type RoomOptions, type TrackPublication } from "livekit-client";
 
 // The SDK's videoQuality getter defaults to HIGH even when it signals dimensions.
 const previewRequests = new WeakMap<RemoteTrackPublication, number>();
@@ -37,6 +37,9 @@ export function preferSourceResolution(publication: TrackPublication) {
 }
 
 export function createAdaptivePreviewRoom(options: Partial<RoomOptions> = {}) {
+  // CastLink persists bounded RTC metrics independently. Avoid retaining the SDK
+  // periodic detailed console dumps during long browser sessions.
+  if (typeof setLogLevel === "function") setLogLevel("warn", LoggerNames.Stats);
   const room = new Room({
     dynacast: false,
     ...options,

@@ -59,7 +59,7 @@ class Room extends EventEmitter{
   async startAudio(){}
 }
 class ConnectionError extends Error{static cancelled(message){return new ConnectionError(message);}}
-const sdk={Room,RoomEvent,Track,VideoQuality:{HIGH:2},DisconnectReason:{PARTICIPANT_REMOVED:4},ConnectionError,ConnectionErrorReason:{Timeout:1,InternalError:2}};
+const sdk={Room,RoomEvent,Track,VideoQuality:{HIGH:2},DisconnectReason:{PARTICIPANT_REMOVED:4,DUPLICATE_IDENTITY:2,CONNECTION_TIMEOUT:14,2:"DUPLICATE_IDENTITY",4:"PARTICIPANT_REMOVED",14:"CONNECTION_TIMEOUT"},ConnectionError,ConnectionErrorReason:{Timeout:1,InternalError:2}};
 let transferOptions;
 const gainChanges=[];
 const PresentationControls=()=>null;
@@ -323,6 +323,19 @@ function settings(room,patch,overrides={},sender=undefined){const now=Date.now()
   assert.equal(errors.filter(Boolean).length,0);
   assert.equal(systemRoom.calls.some(call=>call[0]==='device'&&call[1]==='videoinput'&&call[2]==='default'),false,'blank camera choice never becomes an exact default pseudo-device');
   systemConnector.unmount();await settle();
+  // Use the real connector, capture only the bounded auto-recovery timer.
+  const recoveryRoom=new Room(),recoveryConnector=renderer(RoomConnector);let retryCount=0,retryTimer;
+  const recoveryProps={room:recoveryRoom,token:'recovery-test',choices:systemChoices,choicesRef:{current:systemChoices},mediaGeneration:{current:0},connectionRoutes:{relay:{configured:false}},attempt:0,onConnectionStatus:noop,onRemoteChange:noop,onRemoved:noop,onDeviceError:noop,videoEnabled:()=>true,onAutoRecovery:()=>{retryCount++;return true;}};
+  recoveryConnector.render(recoveryProps);await settle();
+  const realTimeout=global.setTimeout,realClear=global.clearTimeout;
+  const timerMarker={};
+  global.setTimeout=(fn,ms,...args)=>{if(ms>=2000&&ms<3500){retryTimer=fn;return timerMarker;}return realTimeout(fn,ms,...args);};global.clearTimeout=t=>{if(t===timerMarker)retryTimer=undefined;else realClear(t);};
+  try {
+    recoveryRoom.state='disconnected';recoveryRoom.emit(RoomEvent.Disconnected,sdk.DisconnectReason.CONNECTION_TIMEOUT);
+    assert.equal(typeof retryTimer,'function');recoveryRoom.emit(RoomEvent.Disconnected,sdk.DisconnectReason.DUPLICATE_IDENTITY);assert.equal(retryTimer,undefined,'duplicate identity cancels pending automatic join');
+    recoveryRoom.emit(RoomEvent.Disconnected,sdk.DisconnectReason.CONNECTION_TIMEOUT);assert.equal(typeof retryTimer,'function');retryTimer();assert.equal(retryCount,1);
+    retryTimer=undefined;recoveryRoom.emit(RoomEvent.Disconnected,sdk.DisconnectReason.CONNECTION_TIMEOUT);assert.equal(retryTimer,undefined,'cooldown prevents repeated reconnect loops');
+  } finally {global.setTimeout=realTimeout;global.clearTimeout=realClear;recoveryConnector.unmount();await settle();}
   const raceRoom=new Room(),raceConnector=renderer(RoomConnector);
   const raceChoices={height:720,micGain:100,listenGain:100,audioEnabled:false,videoEnabled:false};
   const raceRef={current:raceChoices},raceGeneration={current:0};

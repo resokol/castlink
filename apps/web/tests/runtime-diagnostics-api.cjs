@@ -23,7 +23,7 @@ let owner = true, admin = false, authRoom = 'Poker', authStudio = 'tenant-one';
 let claims = {sub:'studio-panel-one',video:{room:'media-tenant-one-Poker'},metadata:JSON.stringify({studioId:'tenant-one',roomDisplayName:'Poker'})};
 class NextResponse extends Response {static json(body, init){return new Response(JSON.stringify(body),init);}}
 class TokenVerifier {async verify(token){if(token !== 'valid-token') throw Error('invalid');return claims;}}
-const imports = {'next/server':{NextResponse},'livekit-server-sdk':{TokenVerifier},'@/lib/telemetry-store':store,
+const imports = {'next/server':{NextResponse},'livekit-server-sdk':{TokenVerifier},'@/lib/telemetry-store':store,'@/lib/transport-diagnostics':require('../lib/transport-diagnostics.ts'),
   '@/lib/runtime-diagnostics':runtime,'@/lib/audio-diagnostics':require('../lib/audio-diagnostics.ts'),
   '@/lib/telemetry-sanitize':require('../lib/telemetry-sanitize.ts'),
   '@/lib/room-diagnostics-export':require('../lib/room-diagnostics-export.ts'),

@@ -123,6 +123,9 @@ export type TelemetrySample = {
   clientAt?: number;
   audioPlayback?: AudioPlaybackDiagnostic;
   runtime?: RuntimeDiagnostic;
+  browserHealth?: RuntimeDiagnostic;
+  selectedTransport?: import("./transport-diagnostics").TransportHistoryRow[];
+  disconnectReason?: string;
   videoDiagnosticsLimited?: boolean;
   peerReportsLimited?: boolean;
 };

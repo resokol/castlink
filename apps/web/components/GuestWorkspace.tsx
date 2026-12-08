@@ -51,7 +51,7 @@ import { acceptRoomTelemetryToken, roomTelemetryToken, startRoomTelemetry } from
 import { clearTransferSnapshot, readTransferSnapshot } from "@/lib/client-transfer";
 import { useSessionTransfer, guestReserveStatusText } from "@/lib/use-session-transfer";
 import { parseGuestMediaCommand } from "@/lib/talkback-policy";
-import { initialRecoveryStatus, nextRecoveryStatus, recoveryBadge, type RecoveryStatus } from "@/lib/reconnect-status";
+import { initialRecoveryStatus, nextRecoveryStatus, recoveryBadge, guestAutoRecoveryDelay, type RecoveryStatus } from "@/lib/reconnect-status";
 
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -118,6 +118,7 @@ export function GuestWorkspace({ initialRoomName, initialStudioId, entryPath = "
   const [transferStatus, setTransferStatus] = useState("");
   const [connectionStatus, setConnectionStatus] = useState<RecoveryStatus>(() => initialRecoveryStatus());
   const [connectionAttempt, setConnectionAttempt] = useState(0);
+  const autoRecovery = () => { if (sessionStopping.current || routeCompletion.current) return false; setConnectionAttempt(value => value + 1); return true; };
   const [preferredGuestLabels, setPreferredGuestLabels] = useState<{ audio?: string; video?: string; output?: string }>();
   const [pendingGuestChoices, setPendingGuestChoices] = useState<GuestChoices>();
   const preflightOverrides = useRef<Partial<GuestChoices> | undefined>(undefined);
@@ -483,7 +484,7 @@ export function GuestWorkspace({ initialRoomName, initialStudioId, entryPath = "
       onApplyingChange={setDeviceBusyState} onPromptChange={setDeviceRequestPending} onError={setDeviceError}
       onChoices={patch => setChoices(current => current ? { ...current, ...patch } : current)}
       applyCamera={(deviceId, isCurrent) => switchGuestCameraDevice(room, () => ({ ...choicesRef.current!, height: guestCameraHeight(room.localParticipant.metadata) }), deviceId, isCurrent)} />}
-    {!staffTransitioning && <RoomConnector stopSessionRef={stopGuestConnectorRef} microphoneMuteEpochRef={microphoneMuteEpochRef} privateReplyBusyRef={privateReplyBusyRef} room={room} token={token} choices={choices} choicesRef={choicesRef} mediaGeneration={mediaGeneration} connectionRoutes={connectionRoutes} attempt={connectionAttempt} onConnectedSettings={connectedSettings} onFailedSettings={failedSettings} onConnectionStatus={setConnectionStatus} onRemoteChange={setRemoteVersion} onRemoved={removedByStudio.current} onDeviceError={setDeviceError} videoEnabled={monitoring.videoEnabled} />}
+    {!staffTransitioning && <RoomConnector stopSessionRef={stopGuestConnectorRef} microphoneMuteEpochRef={microphoneMuteEpochRef} privateReplyBusyRef={privateReplyBusyRef} room={room} token={token} choices={choices} choicesRef={choicesRef} mediaGeneration={mediaGeneration} connectionRoutes={connectionRoutes} attempt={connectionAttempt} onAutoRecovery={autoRecovery} onConnectedSettings={connectedSettings} onFailedSettings={failedSettings} onConnectionStatus={setConnectionStatus} onRemoteChange={setRemoteVersion} onRemoved={removedByStudio.current} onDeviceError={setDeviceError} videoEnabled={monitoring.videoEnabled} />}
   </main>;
 }
 
@@ -519,14 +520,15 @@ async function setGuestCamera(room: Room, choices: GuestChoices, enabled: boolea
   await setGuestCameraEnabled(room, enabled, () => ({ ...choices, height: guestCameraHeight(room.localParticipant.metadata) }), isCurrent);
 }
 
-function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBusyRef, room, token, choices, choicesRef, mediaGeneration, connectionRoutes, attempt, onConnectedSettings, onFailedSettings, onConnectionStatus, onRemoteChange, onRemoved, onDeviceError, videoEnabled }: { stopSessionRef?: React.RefObject<(() => Promise<unknown>) | undefined>; microphoneMuteEpochRef?: React.RefObject<number>; privateReplyBusyRef?: React.RefObject<boolean>; room: Room; token: string; choices: GuestChoices; choicesRef: React.RefObject<GuestChoices | undefined>; mediaGeneration: React.RefObject<number>; connectionRoutes: GuestConnectionRoutes; attempt: number; onConnectedSettings?: (selected: GuestConnectionRoute, active: "normal" | "relay", attempt: number, error?: string) => void; onFailedSettings?: (message: string, attempt: number) => void; onConnectionStatus: React.Dispatch<React.SetStateAction<RecoveryStatus>>; onRemoteChange: React.Dispatch<React.SetStateAction<number>>; onRemoved: (message: string) => void; onDeviceError: React.Dispatch<React.SetStateAction<string>>; videoEnabled: (identity: string) => boolean }) {
+function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBusyRef, room, token, choices, choicesRef, mediaGeneration, connectionRoutes, attempt, onAutoRecovery, onConnectedSettings, onFailedSettings, onConnectionStatus, onRemoteChange, onRemoved, onDeviceError, videoEnabled }: { stopSessionRef?: React.RefObject<(() => Promise<unknown>) | undefined>; microphoneMuteEpochRef?: React.RefObject<number>; privateReplyBusyRef?: React.RefObject<boolean>; room: Room; token: string; choices: GuestChoices; choicesRef: React.RefObject<GuestChoices | undefined>; mediaGeneration: React.RefObject<number>; connectionRoutes: GuestConnectionRoutes; attempt: number; onAutoRecovery?: () => boolean; onConnectedSettings?: (selected: GuestConnectionRoute, active: "normal" | "relay", attempt: number, error?: string) => void; onFailedSettings?: (message: string, attempt: number) => void; onConnectionStatus: React.Dispatch<React.SetStateAction<RecoveryStatus>>; onRemoteChange: React.Dispatch<React.SetStateAction<number>>; onRemoved: (message: string) => void; onDeviceError: React.Dispatch<React.SetStateAction<string>>; videoEnabled: (identity: string) => boolean }) {
   const [connected, setConnected] = useState(false);
   const publishedDevices = useRef({ audio: "", video: "" });
   const videoEnabledRef = useRef(videoEnabled);
   const connectionTasks = useRef<Promise<unknown>>(Promise.resolve());
   const manuallyStopped = useRef(false);
-  const settingsCallbacks = useRef({ onConnectedSettings, onFailedSettings });
-  settingsCallbacks.current = { onConnectedSettings, onFailedSettings };
+  const settingsCallbacks = useRef({ onConnectedSettings, onFailedSettings, onAutoRecovery });
+  settingsCallbacks.current = { onConnectedSettings, onFailedSettings, onAutoRecovery };
+  const lastAutoRecovery = useRef(0);
   const joinedRoute = useRef<{ selected: GuestConnectionRoute; active: "normal" | "relay" }>({ selected: "auto", active: "normal" });
   videoEnabledRef.current = videoEnabled;
   useEffect(() => watchGuestVideoBitrate(room, onDeviceError), [room, onDeviceError]);
@@ -608,10 +610,13 @@ function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBus
     let joining = true;
     let participantRemoved = false;
     let recoveredTimer: ReturnType<typeof setTimeout> | undefined;
+    let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    let connectedAt = 0;
     onConnectionStatus(current => nextRecoveryStatus(current, "connect-start"));
     const disconnected = (reason?: DisconnectReason) => {
-      if (!active) return;
+      if (!active || manuallyStopped.current) return;
       if (reason === DisconnectReason.PARTICIPANT_REMOVED) {
+        if (recoveryTimer) { clearTimeout(recoveryTimer); recoveryTimer = undefined; }
         participantRemoved = true;
         setConnected(false);
         onRemoved("Студия отключила вас от комнаты.");
@@ -619,6 +624,18 @@ function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBus
       }
       if (joining) return;
       setConnected(false);
+      const delay = guestAutoRecoveryDelay(reason === undefined ? undefined : DisconnectReason[reason]);
+      if (recoveryTimer) { if (delay !== undefined) return; clearTimeout(recoveryTimer); recoveryTimer = undefined; }
+      if (delay !== undefined && connectedAt && Date.now() - lastAutoRecovery.current >= 60_000) {
+        onConnectionStatus(current => nextRecoveryStatus(current, "reconnecting"));
+        recoveryTimer = setTimeout(() => {
+          recoveryTimer = undefined;
+          if (!active || manuallyStopped.current || participantRemoved || room.state !== "disconnected") return;
+          lastAutoRecovery.current = Date.now();
+          if (!settingsCallbacks.current.onAutoRecovery?.()) onConnectionStatus(current => nextRecoveryStatus(current, "failed"));
+        }, delay);
+        return;
+      }
       onConnectionStatus(current => nextRecoveryStatus(current, "failed", "Соединение завершилось после попыток восстановления. Можно подключиться снова без обновления страницы."));
     };
     const reconnecting = () => {
@@ -626,6 +643,8 @@ function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBus
     };
     const reconnected = () => {
       if (!active) return;
+      if (recoveryTimer) { clearTimeout(recoveryTimer); recoveryTimer = undefined; }
+      connectedAt = Date.now();
       setConnected(true);
       onConnectionStatus(current => nextRecoveryStatus(current, "reconnected"));
       settingsCallbacks.current.onConnectedSettings?.(joinedRoute.current.selected, joinedRoute.current.active, attempt);
@@ -682,6 +701,7 @@ function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBus
           onAttempt: route => { if (active && route === "relay") onConnectionStatus(current => ({ ...nextRecoveryStatus(current, "connect-start"), message: "Подключение через запасной маршрут TURN…" })); },
         });
         mediaConnected = true;
+        connectedAt = Date.now();
         joining = false;
         if (!active) return;
         joinedRoute.current = { selected, active: activeRoute };
@@ -733,10 +753,11 @@ function RoomConnector({ stopSessionRef, microphoneMuteEpochRef, privateReplyBus
     const stopSession = () => {
       manuallyStopped.current = true; active = false; mediaGeneration.current++; window.clearTimeout(connectTimer);
       if (recoveredTimer) clearTimeout(recoveredTimer);
+      if (recoveryTimer) clearTimeout(recoveryTimer);
       return connectionTasks.current.catch(() => undefined);
     };
     if (stopSessionRef) stopSessionRef.current = stopSession;
-    return () => { if (stopSessionRef?.current === stopSession) stopSessionRef.current = undefined; active = false; mediaGeneration.current++; window.clearTimeout(connectTimer); if (recoveredTimer) clearTimeout(recoveredTimer); stopVideoRecovery(); room.off(RoomEvent.Disconnected, disconnected); room.off(RoomEvent.Reconnecting, reconnecting); room.off(RoomEvent.Reconnected, reconnected); stopTelemetry?.(); room.off(RoomEvent.ParticipantConnected, refreshRemotes); room.off(RoomEvent.ParticipantDisconnected, refreshRemotes); room.off(RoomEvent.TrackSubscribed, refreshRemotes); if (started) connectionTasks.current = connectionTasks.current.catch(() => undefined).then(() => enqueueGuestMicrophoneTask(room, async () => { await room.disconnect(); })); };
+    return () => { if (stopSessionRef?.current === stopSession) stopSessionRef.current = undefined; active = false; mediaGeneration.current++; window.clearTimeout(connectTimer); if (recoveredTimer) clearTimeout(recoveredTimer); if (recoveryTimer) clearTimeout(recoveryTimer); stopVideoRecovery(); room.off(RoomEvent.Disconnected, disconnected); room.off(RoomEvent.Reconnecting, reconnecting); room.off(RoomEvent.Reconnected, reconnected); stopTelemetry?.(); room.off(RoomEvent.ParticipantConnected, refreshRemotes); room.off(RoomEvent.ParticipantDisconnected, refreshRemotes); room.off(RoomEvent.TrackSubscribed, refreshRemotes); if (started) connectionTasks.current = connectionTasks.current.catch(() => undefined).then(() => enqueueGuestMicrophoneTask(room, async () => { await room.disconnect(); })); };
   }, [room, token, attempt, connectionRoutes, choicesRef, mediaGeneration, onConnectionStatus, onRemoteChange, onRemoved]);
   useEffect(() => {
     if (!connected || room.state !== "connected") return;

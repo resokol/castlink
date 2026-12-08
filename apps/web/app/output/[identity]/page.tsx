@@ -199,7 +199,7 @@ export default function OutputPage() {
         if (!canPlay()) return;
         retryDelay = 500;
         setStatus("");
-        stopTelemetry = startRoomTelemetry(room, roomName, token, undefined, access, () => bindings.inspectAudio());
+        stopTelemetry = startRoomTelemetry(room, roomName, token, undefined, access, () => bindings.inspectAudio(), undefined, () => sourceMode === "camera" ? [{guest:identity,sample:transportSnapshot(room,identity,selectedRoute)}] : []);
         void room.startAudio().catch(() => undefined);
         restoreTarget();
         if(direct)stopDirect=startHybridOutputClient(room,{studioId,room:roomName,token:()=>token},"output",()=>identity,canPlay,stream=>{void direct?.select(stream);},undefined,()=>transportSnapshot(room,identity,selectedRoute));

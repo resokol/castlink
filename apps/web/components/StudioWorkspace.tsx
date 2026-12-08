@@ -64,6 +64,7 @@ import type { StudioMediaDiagnostic } from "@/lib/telemetry-types";
 import { createStudioOutboundSample, selectStudioOutboundView, selectStudioGraphSource, receiveStudioActual, type StudioOutboundSample, type StudioGraphSourceMode } from "@/lib/studio-outbound-stats";
 import { readControlResponse } from "@/lib/control-response";
 import { RoomContext } from "@livekit/components-react";
+import { selectedVideo, transportSnapshot } from "@/lib/transport-diagnostics";
 import { useHybridMedia, hybridFailureMessage, type HybridView } from "@/lib/use-hybrid-media";
 import { HybridVideo, HybridAudio } from "@/components/HybridMediaPlayback";
 import { ConferenceAudioRenderer } from "@/components/RoomConference";
@@ -454,6 +455,7 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
   studioRoleRef.current = studioRole;
   const transferLeavingRef = useRef(false);
   const hybrid = useHybridMedia(room, studioRole === "primary" && !studioOnly,{studioId,roomName,token:sessionToken,role:"studio"});
+  const hybridAudioRef = useRef(hybrid.selectedAudio); hybridAudioRef.current = hybrid.selectedAudio;
   const [transportOpen,setTransportOpen]=useState(false);
   const toggleTransport=useCallback(()=>setTransportOpen(v=>!v),[]);
   const closeTransport=useCallback(()=>setTransportOpen(false),[]);
@@ -779,7 +781,7 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
             video: describe(returnRawStreamRef.current?.getVideoTracks()[0]), audio: describe(returnRawStreamRef.current?.getAudioTracks()[0]),
             videoPublished: Boolean(room.localParticipant.getTrackPublication(Track.Source.Camera)?.track),
             audioPublished: Boolean(room.localParticipant.getTrackPublication(Track.Source.Microphone)?.track) };
-        });
+        }, () => [...room.remoteParticipants.values()].filter(p => p.identity.startsWith("guest-")).slice(0,32).map(p => ({guest:p.identity,sample:transportSnapshot(room,p.identity,{video:selectedVideo(room,p.identity),audio:!!hybridAudioRef.current[p.identity]})})));
         if (!cancelled) setStatus("Онлайн");
         timer = setInterval(() => void refresh(), 2000);
         void refresh();

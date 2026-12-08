@@ -29,7 +29,7 @@ export function localRuntimeDiagnosticReport(): LocalReport {
   return JSON.parse(JSON.stringify(current.active ? current : readSaved()));
 }
 
-export function startBrowserRuntimeDiagnostics(session: string, mediaDiagnostic?: () => StudioMediaDiagnostic | undefined): {
+export function startBrowserRuntimeDiagnostics(session: string, mediaDiagnostic?: () => StudioMediaDiagnostic | undefined, persistLocal = true): {
   snapshot: () => RuntimeDiagnostic | undefined; event: (kind: RuntimeEventKind) => void; stop: () => void;
 } {
   const noop = { snapshot: () => undefined, event: (_kind: RuntimeEventKind) => undefined, stop: () => undefined };
@@ -41,7 +41,7 @@ export function startBrowserRuntimeDiagnostics(session: string, mediaDiagnostic?
     const visibility = (): RuntimeDiagnostic["visibility"] => document.visibilityState === "visible" ? "visible" : document.visibilityState === "hidden" ? "hidden" : "unknown";
     const now = () => performance.now();
     let stopped = false, expected = now() + 1000, lastSaved = 0;
-    const previous = current.active || readSaved().active;
+    const previous = persistLocal ? current.active || readSaved().active : undefined;
     const state: RuntimeDiagnostic = { visibility: visibility(), browser, environment: /Electron\//.test(ua) ? "desktop" : "browser",
       loopLagMs: null, maxLoopLagMs: null, longTasks: null, longTaskMaxMs: null, heapUsedBytes: null, heapLimitBytes: null,
       errors: 0, rejections: 0, events: [] };
@@ -57,6 +57,7 @@ export function startBrowserRuntimeDiagnostics(session: string, mediaDiagnostic?
       } catch { return undefined; }
     };
     const persist = (force = false) => {
+      if (!persistLocal) return;
       const at = Date.now();
       if (!force && at - lastSaved < 10000) return;
       lastSaved = at;
