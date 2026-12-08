@@ -1,6 +1,6 @@
 /** Volatile, bounded negotiation state. The server route must authorize every caller. */
 export type OutputActor = { role: "studio"|"guest"|"output"; identity:string; sid:string; scope:string; target?:string };
-type Mode = { studioSid:string; guestSid:string; expires:number; generation:string; revision:number; enabled:boolean };
+type Mode = { studioSid:string; guestSid:string; expires:number; generation:string; revision:number; enabled:boolean; attempt?:string };
 export const guestFailureReasons = ["timeout","gather-timeout","answer-timeout","connect-timeout","media-timeout","ice","relay","stalled","negotiation","permission","signal-http","signal-auth"] as const;
 export type GuestFailureReason = typeof guestFailureReasons[number];
 export type HybridIceCandidate = {candidate:string;sdpMid:string|null;sdpMLineIndex:number|null;usernameFragment?:string|null};
@@ -24,12 +24,12 @@ export class HybridOutputState {
     for(const [k,v] of this.modes)if(v.expires<=now)this.modes.delete(k);
     for(const [k,v] of this.sessions)if(v.expires<=now)this.sessions.delete(k);
   }
-  setMode(actor:OutputActor,guest:string,guestSid:string,enabled:boolean,revision:number,now=Date.now()){
+  setMode(actor:OutputActor,guest:string,guestSid:string,enabled:boolean,revision:number,now=Date.now(),attempt?:string){
     if(actor.role!=="studio")throw Error("Forbidden");
     this.prune(now);const k=this.key(actor.scope,guest),previous=this.modes.get(k);
     if(previous?.studioSid===actor.sid&&revision<=previous.revision)return;
     if(!previous&&this.modes.size>=128)throw Error("Capacity");
-    this.modes.set(k,{studioSid:actor.sid,guestSid,expires:now+TTL,enabled,revision,generation:previous?.enabled&&enabled&&previous?.studioSid===actor.sid&&previous.guestSid===guestSid?previous.generation:crypto.randomUUID()});
+    this.modes.set(k,{studioSid:actor.sid,guestSid,expires:now+TTL,enabled,revision,attempt,generation:previous?.enabled&&enabled&&previous?.studioSid===actor.sid&&previous.guestSid===guestSid&&previous.attempt===attempt?previous.generation:crypto.randomUUID()});
   }
   poll(actor:OutputActor,guest:string,guestSid:string,studioSid:string,outputs:readonly {identity:string;sid:string}[],now=Date.now()){
     this.prune(now);

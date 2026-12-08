@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Room } from "livekit-client";
-import { startHybridOutputClient } from "./hybrid-output-client";
+import { startHybridOutputClient, hybridOutputRequest, HybridOutputHttpError, type HybridOutputController } from "./hybrid-output-client";
 import type { DirectMediaReason, DirectMediaStatus } from "./hybrid-media-peer";
 import { hybridExperimentEnabled } from "./hybrid-feature";
 export { hybridExperimentEnabled } from "./hybrid-feature";
@@ -15,8 +15,9 @@ export function useHybridMedia(room: Room, authorized: boolean, scope:Scope) {
   const onAudioSelected = useCallback((identity:string,ready:boolean) => setAudioReady(previous => previous[identity] === ready ? previous : {...previous,[identity]:ready}), []);
   const authority=useRef(authorized);authority.current=authorized;
   const latest=useRef(scope);latest.current=scope;
-  const guestController=useRef<(()=>void)|undefined>(undefined);
+  const guestController=useRef<HybridOutputController|undefined>(undefined);
   const controllers=useRef(new Map<string,{stop:()=>void;timer?:ReturnType<typeof setTimeout>}>());
+  const revision=useRef(Date.now());
   const update=useCallback((identity:string,state:DirectMediaStatus,stream?:MediaStream,reason?:DirectMediaReason)=>{
     if(state!=="direct")setAudioReady(previous=>({...previous,[identity]:false}));
     setViews(previous=>({...previous,[identity]:{state,stream,reason}}));
@@ -32,18 +33,33 @@ export function useHybridMedia(room: Room, authorized: boolean, scope:Scope) {
     const serverScope={studioId:scope.studioId,room:scope.roomName,token:()=>latest.current.token};
     const guestStop=scope.role==="guest"&&scope.identity?startHybridOutputClient(room,serverScope,"guest",()=>latest.current.identity||"",current,undefined,(...args)=>{if(current())update(...args);}):undefined;
     guestController.current=guestStop;
-    return()=>{alive=false;guestController.current=undefined;guestStop?.();for(const entry of controllers.current.values()){clearTimeout(entry.timer);entry.stop();}controllers.current.clear();setViews(emptyHybridViews);setAudioReady({});};
+    return()=>{alive=false;guestController.current=undefined;guestStop?.();const entries=[...controllers.current.values()];controllers.current.clear();for(const entry of entries){clearTimeout(entry.timer);entry.stop();}setViews(emptyHybridViews);setAudioReady({});};
   },[room,enabled,authorized,scope.studioId,scope.roomName,scope.role,scope.identity,!!scope.token,update]);
   const start=useCallback((identity:string)=>{
     if(!enabled||!authority.current||latest.current.role!=="studio"||!latest.current.token||controllers.current.has(identity))return;
     update(identity,"preparing");
     const serverScope={studioId:latest.current.studioId,room:latest.current.roomName,token:()=>latest.current.token};
-    const stop=startHybridOutputClient(room,serverScope,"studio",()=>identity,()=>authority.current,undefined,update);
-    const timer=setTimeout(()=>update(identity,"fallback",undefined,"answer-timeout"),30000);
-    controllers.current.set(identity,{stop,timer});
+    const attempt=crypto.randomUUID();
+    let peerStop:HybridOutputController|undefined,heartbeat:ReturnType<typeof setInterval>|undefined;
+    const entry={stop:()=>{
+      peerStop?.();clearInterval(heartbeat);
+      void hybridOutputRequest(room,serverScope,identity,{action:"mode",enabled:false,revision:++revision.current}).catch(()=>{});
+    },timer:setTimeout(()=>update(identity,"fallback",undefined,"answer-timeout"),30000)};
+    controllers.current.set(identity,entry);
+    const current=()=>authority.current&&controllers.current.get(identity)===entry;
+    const refresh=async()=>{
+      if(!current())return;
+      try{
+        const result=await hybridOutputRequest(room,serverScope,identity,{action:"mode",enabled:true,attempt,revision:++revision.current});
+        if(!current())return;
+        if(result.ok!==true){update(identity,"fallback",undefined,"signal-mode");return;}
+        if(!peerStop)peerStop=startHybridOutputClient(room,serverScope,"studio",()=>identity,current,undefined,(...args)=>{if(current())update(...args);});
+      }catch(error){if(current())update(identity,"fallback",undefined,error instanceof HybridOutputHttpError&&error.status===403?"signal-auth":"signal-http");}
+    };
+    void refresh();heartbeat=setInterval(()=>void refresh(),4000);
   },[room,enabled,update]);
   const stop=useCallback((identity:string)=>{
-    if(latest.current.role==="guest"){const guestStop=guestController.current;guestController.current=undefined;guestStop?.();}
+    if(latest.current.role==="guest"){guestController.current?.reject(identity);}
     const entry=controllers.current.get(identity);controllers.current.delete(identity);if(entry){clearTimeout(entry.timer);entry.stop();}
     update(identity,"fallback");
   },[update]);

@@ -56,5 +56,17 @@ test('client waits for exact live roster then exchanges both descriptions over b
     assert.equal(broker.poll(sa,guest,guestSid,studioSid,participants)[0].outputCandidates,undefined);
     assert.equal(broker.poll(ga,guest,guestSid,studioSid,participants)[0].guestCandidates,undefined);
     await until(()=>received===2);
+    const firstId=broker.poll(sa,guest,guestSid,studioSid,participants)[0].id;
+    guestStop.reject(studio);
+    await until(()=>!!broker.poll(sa,guest,guestSid,studioSid,participants)[0].failure);
+    studioStop();
+    broker.setMode(sa,guest,guestSid,false,2);
+    broker.setMode(sa,guest,guestSid,true,3,Date.now(),'attempt-two');
+    const retry=startHybridOutputClient(studioRoom,{studioId:'test',room:scope,token:()=> 'studio-test'},'studio',()=>guest,()=>true);
+    try{
+      await until(()=>!!broker.poll(sa,guest,guestSid,studioSid,participants)[0].answer);
+      assert.notEqual(broker.poll(sa,guest,guestSid,studioSid,participants)[0].id,firstId);
+      assert.equal(broker.poll(sa,guest,guestSid,studioSid,participants)[0].failure,undefined);
+    }finally{retry();}
   }finally{guestStop();studioStop();}
 });

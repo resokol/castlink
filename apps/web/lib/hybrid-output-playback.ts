@@ -1,11 +1,11 @@
 /** Own a second set of output elements, leaving the subscribed SFU decoding. */
-export function createHybridOutputPlayback(video:()=>HTMLElement|null,audio:()=>HTMLElement|null,sfuVideo:()=>HTMLElement|null,setSfuAudio:(active:boolean)=>void,onFailure:()=>void){
+export function createHybridOutputPlayback(video:()=>HTMLElement|null,audio:()=>HTMLElement|null,sfuVideo:()=>HTMLElement|null,setSfuAudio:(active:boolean)=>void,onFailure:()=>void,onRoute?:(route:{video:"SFU"|"P2P";audio:"SFU"|"P2P"})=>void){
   let version=0,cleanup:(()=>void)|undefined;
   function clear(){
     version++;cleanup?.();cleanup=undefined;
     const base=sfuVideo();if(base)base.style.visibility="";
     const direct=video();if(direct)direct.style.visibility="hidden";
-    setSfuAudio(false);
+    setSfuAudio(false);onRoute?.({video:"SFU",audio:"SFU"});
   }
   async function select(stream?:MediaStream){
     clear();if(!stream)return;
@@ -24,6 +24,7 @@ export function createHybridOutputPlayback(video:()=>HTMLElement|null,audio:()=>
       if(v&&!v.videoWidth)throw Error("No decoded frame");
       if(v){base.style.visibility="hidden";vc.style.visibility="visible";v.style.visibility="visible";}
       if(a){setSfuAudio(true);a.muted=false;}
+      onRoute?.({video:v?"P2P":"SFU",audio:a?"P2P":"SFU"});
     }catch{fail();}
   }
   return{select,clear};

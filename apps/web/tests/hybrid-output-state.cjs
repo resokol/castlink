@@ -69,3 +69,17 @@ assert.throws(()=>trickle.candidates(caster,guest,guestSid,studioSid,t.id,[{...c
 trickle.setMode(studio,guest,guestSid,false,2,111);
 assert.throws(()=>trickle.candidates(caster,guest,guestSid,studioSid,t.id,[candidate],112),/Forbidden/);
 console.log('PASS: ICE candidates bound to current authorized sender, SDP, generation and recipient');
+const retries=new HybridOutputState();
+retries.setMode(studio,guest,guestSid,true,1,100,'attempt-one');
+const first=retries.poll(caster,guest,guestSid,studioSid,all,101)[0];
+retries.setMode(studio,guest,guestSid,true,2,102,'attempt-one');
+assert.equal(retries.poll(caster,guest,guestSid,studioSid,all,103)[0].id,first.id,'heartbeat does not restart peer');
+retries.setMode(studio,guest,guestSid,true,4,104,'attempt-two');
+retries.setMode(studio,guest,guestSid,false,3,105);
+const second=retries.poll(caster,guest,guestSid,studioSid,all,106)[0];
+assert.notEqual(second.id,first.id,'new attempt fences delayed disable and old offer');
+assert.throws(()=>retries.signal(caster,guest,guestSid,studioSid,first.id,'offer','v=0',107),/Expired/);
+retries.setMode(studio,guest,guestSid,false,5,108);
+retries.setMode(studio,guest,guestSid,true,6,109,'attempt-three');
+assert.notEqual(retries.poll(caster,guest,guestSid,studioSid,all,110)[0].id,second.id);
+console.log('PASS: rapid repeated P2P/SFU/P2P attempts use fresh generations');

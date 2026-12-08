@@ -63,7 +63,6 @@ import type { StudioMediaDiagnostic } from "@/lib/telemetry-types";
 import { createStudioOutboundSample, selectStudioOutboundView, selectStudioGraphSource, receiveStudioActual, type StudioOutboundSample, type StudioGraphSourceMode } from "@/lib/studio-outbound-stats";
 import { readControlResponse } from "@/lib/control-response";
 import { RoomContext } from "@livekit/components-react";
-import { hybridOutputRequest, HybridOutputHttpError } from "@/lib/hybrid-output-client";
 import { useHybridMedia, hybridFailureMessage, type HybridView } from "@/lib/use-hybrid-media";
 import { HybridVideo, HybridAudio } from "@/components/HybridMediaPlayback";
 import { ConferenceAudioRenderer } from "@/components/RoomConference";
@@ -454,20 +453,6 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
   studioRoleRef.current = studioRole;
   const transferLeavingRef = useRef(false);
   const hybrid = useHybridMedia(room, studioRole === "primary" && !studioOnly,{studioId,roomName,token:sessionToken,role:"studio"});
-  const outputModeRef = useRef(new Set<string>());
-  const outputModeRevision = useRef(Date.now());
-  useEffect(()=>{
-    if(!hybrid.enabled||!sessionToken)return;
-    let alive=true;
-    const scope={studioId,room:roomName,token:()=>sessionToken};
-    const ids=new Set(Object.entries(hybrid.views).filter(([,v])=>v.state==="direct"||v.state==="preparing").map(([id])=>id));
-    for(const id of outputModeRef.current)if(!ids.has(id))void hybridOutputRequest(room,scope,id,{action:"mode",enabled:false,revision:++outputModeRevision.current}).catch(()=>{});
-    outputModeRef.current=ids;
-    const refresh=()=>{if(alive)for(const id of ids)void hybridOutputRequest(room,scope,id,{action:"mode",enabled:true,revision:++outputModeRevision.current}).then(result=>{if(alive&&result.ok!==true)hybrid.fail(id,"signal-mode");}).catch(error=>{if(alive)hybrid.fail(id,error instanceof HybridOutputHttpError&&error.status===403?"signal-auth":"signal-http");});};
-    refresh();const timer=setInterval(refresh,4000);
-    return()=>{alive=false;clearInterval(timer);};
-  },[room,studioId,roomName,sessionToken,hybrid.enabled,hybrid.views]);
-
   const [studioClientId, setStudioClientId] = useState("");
   const [studioEpoch, setStudioEpoch] = useState(0);
   const chatRefreshParams = new URLSearchParams({ studioId, room: roomName, role: studioRole === "primary" ? "studio-panel" : "studio-moderator", clientId: studioClientId });

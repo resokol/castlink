@@ -36,8 +36,8 @@ export async function POST(request:NextRequest){
     // The current signed participant and active studio lease are the authority.
     // remotePcPrincipal validates primary lease for every mode update.
     const outs=[{identity:studio.identity,sid:studio.sid},...live.filter(p=>meta(p).role==="output"&&meta(p).outputTarget===guest&&p.permission?.canSubscribe).map(p=>({identity:p.identity,sid:p.sid}))];
-    if(body.action==="mode"&&actor.role==="studio"&&typeof body.enabled==="boolean"&&Number.isSafeInteger(body.revision)&&body.revision>0){
-      hybridOutputState.setMode(actor,guest,target.sid,body.enabled,body.revision);return response({ok:true});
+    if(body.action==="mode"&&actor.role==="studio"&&typeof body.enabled==="boolean"&&Number.isSafeInteger(body.revision)&&body.revision>0&&(!body.enabled||typeof body.attempt==="string"&&/^[0-9a-f-]{36}$/.test(body.attempt))){
+      hybridOutputState.setMode(actor,guest,target.sid,body.enabled,body.revision,Date.now(),body.enabled?body.attempt:undefined);return response({ok:true});
     }
     if(body.action==="poll")return response({sessions:hybridOutputState.poll(actor,guest,target.sid,studio.sid,outs),state:hybridOutputState.modeStatus(mediaRoom,guest,target.sid,studio.sid)});
     if(body.action==="failure"&&actor.role==="guest"&&typeof body.id==="string"&&guestFailureReasons.includes(body.reason)){

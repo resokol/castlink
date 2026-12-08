@@ -78,6 +78,14 @@ try {
     check(after[i].video>before[i].video,'video stopped: '+unaffected[i].name);
     check(after[i].audio>before[i].audio,'audio stopped: '+unaffected[i].name);
   }
+  // Repeatedly recreate only the selected direct path while reserve and
+  // other guest pairs remain alive.
+  for(let attempt=0;attempt<2;attempt++){
+    const again=await pair(a,studio,'retry'+attempt);await ready(again);
+    again[0].peer.close();again[1].peer.close();
+  }
+  const final=await Promise.all(unaffected.map(measure));
+  check(final.every((m,i)=>m.video>after[i].video&&m.audio>after[i].audio),'reserve stalled during repeated retry');
   check([a,b,studio].every(s=>Object.values(s).every(t=>t.readyState==='live')),'shared track ended');
   window.result={pass:true,before,after,scope:'real local WebRTC parallel pairs; no LiveKit or production',trickle};
 } catch(e){window.result={pass:false,error:String(e)};}

@@ -30,8 +30,9 @@ function publicationTracks(room:Room):DirectMediaTracks{
   }
   return tracks;
 }
-export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"guest"|"output"|"studio",guestIdentity:()=>string,authorized:()=>boolean,onStream?:(stream?:MediaStream)=>void,onMonitor?:(identity:string,state:DirectMediaStatus,stream?:MediaStream,reason?:DirectMediaReason)=>void){
-  if(!hybridExperimentEnabled(location.hostname))return()=>{};
+export type HybridOutputController = (()=>void)&{reject:(identity?:string)=>void};
+export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"guest"|"output"|"studio",guestIdentity:()=>string,authorized:()=>boolean,onStream?:(stream?:MediaStream)=>void,onMonitor?:(identity:string,state:DirectMediaStatus,stream?:MediaStream,reason?:DirectMediaReason)=>void):HybridOutputController{
+  if(!hybridExperimentEnabled(location.hostname))return Object.assign(()=>{},{reject:()=>{}});
   const abort=new AbortController(),peers=new Map<string,{peer:HybridMediaPeer;accepted:boolean;tracks:DirectMediaTracks;sourceSid:string;outputSid:string;localIce:RTCIceCandidateInit[];sentIce:number;remoteIce:number;descriptionSent:boolean}>(),seen=new Set<string>();
   let timer:ReturnType<typeof setTimeout>|undefined,lastConfirmed=0;
   const request=(body:Record<string,unknown>)=>hybridOutputRequest(room,scope,guestIdentity(),body,abort.signal);
@@ -100,5 +101,7 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
     finally{if(!abort.signal.aborted)timer=setTimeout(()=>void poll(),1000);}
   }
   void poll();
-  return()=>{abort.abort();clearTimeout(timer);clear();};
+  return Object.assign(()=>{abort.abort();clearTimeout(timer);clear();},{reject:(identity?:string)=>{
+    for(const [id,entry] of peers)if(role!=="guest"||room.remoteParticipants.get(identity||"studio-panel-main")?.sid===entry.outputSid)close(id,"permission");
+  }});
 }
