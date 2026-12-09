@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Explicit opt-in integration test: temporary loopback LiveKit, synthetic media.
+Never connects to an existing CastLink server. Requires a local livekit-server binary.
+"""
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import tempfile
+import time
+
+
+def b64(value):
+    return base64.urlsafe_b64encode(value).decode().rstrip("=")
+
+
+def token(key, secret, identity, publish):
+    now = int(time.time())
+    fields = {
+        "iss": key, "sub": identity, "nbf": now - 5, "exp": now + 300,
+        "video": {
+            "roomJoin": True, "room": "rust-local-test",
+            "canPublish": publish, "canSubscribe": not publish, "canPublishData": False,
+        },
+    }
+    if publish:
+        fields["metadata"] = json.dumps({"admissionId": "test-admission", "admissionGeneration": 1})
+    body = ".".join(b64(json.dumps(part, separators=(",", ":")).encode()) for part in (
+        {"alg": "HS256", "typ": "JWT"}, fields,
+    ))
+    return body + "." + b64(hmac.new(secret.encode(), body.encode(), hashlib.sha256).digest())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("server", type=Path, help="Path to the test LiveKit server executable")
+    args = parser.parse_args()
+    server = args.server.resolve(strict=True)
+    key, secret = "castlink-rust-local-test", secrets.token_hex(32)
+    # Refuse to run against an existing process.
+    for port, kind in [(17880, socket.SOCK_STREAM), (17881, socket.SOCK_STREAM), (17882, socket.SOCK_DGRAM)]:
+        with socket.socket(socket.AF_INET, kind) as sock:
+            sock.bind(("127.0.0.1", port))
+    with tempfile.TemporaryDirectory(prefix="castlink-rust-lk-") as directory:
+        config = Path(directory) / "livekit.yaml"
+        config.write_text(
+            "port: 17880\nbind_addresses: [127.0.0.1]\n"
+            "rtc:\n  tcp_port: 17881\n  udp_port: 17882\n  use_external_ip: false\n"
+            f"keys:\n  {key}: {secret}\n"
+        )
+        config.chmod(0o600)
+        with (Path(directory) / "server.log").open("w+") as log:
+            process = subprocess.Popen(
+                [str(server), "--config", str(config), "--node-ip", "127.0.0.1"],
+                stdout=log, stderr=subprocess.STDOUT,
+            )
+            try:
+                for _ in range(100):
+                    if process.poll() is not None:
+                        raise RuntimeError("Local LiveKit failed to start")
+                    try:
+                        with socket.create_connection(("127.0.0.1", 17880), timeout=0.1):
+                            break
+                    except OSError:
+                        time.sleep(0.1)
+                else:
+                    raise RuntimeError("Local LiveKit startup timed out")
+                env = dict(os.environ,
+                           CASTLINK_LOCAL_PUBLISHER_TOKEN=token(key, secret, "rust-test-publisher", True),
+                           CASTLINK_LOCAL_RECEIVER_TOKEN=token(key, secret, "rust-test-receiver", False))
+                # SDK websocket transport consults HTTP_PROXY directly, not NO_PROXY.
+                # This subprocess only uses the loopback fixture and cached Cargo dependencies.
+                env.update(HTTP_PROXY="", http_proxy="", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
+                           CARGO_NET_OFFLINE="true")
+                subprocess.run(
+                    ["cargo", "test", "--locked", "--features", "livekit-receiver",
+                     "local_livekit_camera_audio_and_unassignment", "--", "--ignored", "--nocapture"],
+                    cwd=Path(__file__).resolve().parents[1], env=env, check=True, timeout=600,
+                )
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+if __name__ == "__main__":
+    main()

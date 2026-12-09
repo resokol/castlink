@@ -1,0 +1,961 @@
+//! Opt-in subscriber for the existing CastLink slot output contract.
+//! No publication, camera/microphone capture, or server configuration changes.
+use crate::{Frame, SlotBuffer};
+use futures_util::StreamExt;
+use livekit::prelude::*;
+use livekit::webrtc::{
+    audio_stream::native::NativeAudioStream, video_frame::VideoBuffer,
+    video_stream::native::NativeVideoStream,
+};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{sync::watch, task::JoinHandle};
+use url::Url;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiverError {
+    InvalidLink,
+    Network,
+    Revoked,
+    Response,
+    Connect,
+    Closed,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Camera,
+    Screen,
+}
+impl Source {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Camera => "camera",
+            Self::Screen => "screen",
+        }
+    }
+}
+pub struct SlotLink {
+    api: Url,
+    livekit: String,
+    access: String,
+    studio: String,
+    source: Source,
+}
+impl SlotLink {
+    pub fn parse(link: &str, trusted_origin: &str) -> Result<Self, ReceiverError> {
+        use ReceiverError::InvalidLink as E;
+        if link.len() > 12_000 {
+            return Err(E);
+        }
+        let base = Url::parse(trusted_origin).map_err(|_| E)?;
+        if base.scheme() != "https"
+            || base.host_str().is_none()
+            || !base.username().is_empty()
+            || base.password().is_some()
+            || base.path() != "/"
+            || base.query().is_some()
+            || base.fragment().is_some()
+        {
+            return Err(E);
+        }
+        let page = base.join(link).map_err(|_| E)?;
+        if page.origin() != base.origin()
+            || !page.username().is_empty()
+            || page.password().is_some()
+        {
+            return Err(E);
+        }
+        let path = page
+            .path()
+            .strip_prefix("/output/slot/")
+            .ok_or(E)?
+            .trim_end_matches('/');
+        if path.is_empty()
+            || path.len() > 100
+            || !path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(E);
+        }
+        let mut query = page.query_pairs();
+        let source = match query
+            .find(|(k, _)| k == "source")
+            .map(|(_, v)| v.into_owned())
+            .as_deref()
+        {
+            None | Some("camera") => Source::Camera,
+            Some("screen") => Source::Screen,
+            _ => return Err(E),
+        };
+        let studio = page
+            .query_pairs()
+            .find(|(k, _)| k == "studioId")
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_else(|| "studio-default".into());
+        if !(6..=128).contains(&studio.len())
+            || !studio
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+        {
+            return Err(E);
+        }
+        let access = url::form_urlencoded::parse(page.fragment().unwrap_or("").as_bytes())
+            .find(|(k, _)| k == "access")
+            .map(|(_, v)| v.into_owned())
+            .ok_or(E)?;
+        if access.is_empty() || access.bytes().any(|b| b <= 32 || b == 127) {
+            return Err(E);
+        }
+        let mut api = base.join("/api/caster-slot-output").map_err(|_| E)?;
+        api.query_pairs_mut()
+            .append_pair("studioId", &studio)
+            .append_pair("slot", path)
+            .append_pair("source", source.as_str())
+            .append_pair("client", &uuid::Uuid::new_v4().to_string());
+        let mut lk = base.clone();
+        lk.set_scheme("wss").map_err(|_| E)?;
+        Ok(Self {
+            api,
+            livekit: lk.origin().ascii_serialization(),
+            access,
+            studio,
+            source,
+        })
+    }
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Target {
+    identity: String,
+    participant_sid: Option<String>,
+    session_id: String,
+    generation: Option<u64>,
+    #[serde(default)]
+    legacy: bool,
+}
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+struct Peer {
+    identity: String,
+    sid: String,
+}
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Alias {
+    owner: Peer,
+    helper: Peer,
+    video_track_sid: String,
+    audio_track_sid: Option<String>,
+}
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
+    revision: u64,
+    phase: String,
+    target: Option<Target>,
+    source: Source,
+    remote_pc_source: Option<Alias>,
+}
+#[derive(Deserialize)]
+struct Response {
+    snapshot: Snapshot,
+    token: String,
+    room: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Metadata {
+    admission_id: Option<String>,
+    admission_generation: Option<u64>,
+    role: Option<String>,
+    studio_id: Option<String>,
+}
+fn admits(target: &Target, sid: &str, metadata: &str, studio: &str) -> bool {
+    if target.participant_sid.as_deref() != Some(sid) {
+        return false;
+    }
+    let Ok(meta) = serde_json::from_str::<Metadata>(metadata) else {
+        return false;
+    };
+    (meta.admission_id.as_deref() == Some(target.session_id.as_str())
+        && meta.admission_generation == target.generation)
+        || (target.legacy
+            && meta.role.as_deref() == Some("guest")
+            && meta.studio_id.as_deref() == Some(studio))
+}
+fn selected(room: &Room, snap: &Snapshot, studio: &str) -> Vec<RemoteTrackPublication> {
+    if snap.phase != "assigned" {
+        return vec![];
+    }
+    let Some(target) = &snap.target else {
+        return vec![];
+    };
+    let participants = room.remote_participants();
+    let Some(owner) = participants
+        .values()
+        .find(|p| p.identity().as_str() == target.identity)
+    else {
+        return vec![];
+    };
+    if !admits(target, owner.sid().as_str(), &owner.metadata(), studio) {
+        return vec![];
+    }
+    let mut exact = None;
+    let sender = if snap.source == Source::Screen {
+        if let Some(alias) = &snap.remote_pc_source {
+            if alias.owner.identity != target.identity || alias.owner.sid != owner.sid().as_str() {
+                return vec![];
+            }
+            let Some(helper) = participants.values().find(|p| {
+                p.identity().as_str() == alias.helper.identity
+                    && p.sid().as_str() == alias.helper.sid
+            }) else {
+                return vec![];
+            };
+            exact = Some(alias);
+            helper
+        } else {
+            owner
+        }
+    } else {
+        owner
+    };
+    let (video, audio) = match snap.source {
+        Source::Camera => (TrackSource::Camera, TrackSource::Microphone),
+        Source::Screen => (TrackSource::Screenshare, TrackSource::ScreenshareAudio),
+    };
+    let pubs = sender.track_publications();
+    let mut out = vec![];
+    if let Some(p) = pubs
+        .values()
+        .filter(|p| {
+            p.source() == video && exact.map_or(true, |a| p.sid().as_str() == a.video_track_sid)
+        })
+        .min_by_key(|p| p.sid())
+    {
+        out.push(p.clone());
+    } else if exact.is_some() {
+        return out;
+    }
+    if let Some(p) = pubs
+        .values()
+        .filter(|p| {
+            p.source() == audio
+                && exact.map_or(true, |a| {
+                    a.audio_track_sid.as_deref() == Some(p.sid().as_str())
+                })
+        })
+        .min_by_key(|p| p.sid())
+    {
+        out.push(p.clone());
+    }
+    out
+}
+async fn snapshot(http: &reqwest::Client, link: &SlotLink) -> Result<Response, ReceiverError> {
+    let mut response = http
+        .get(link.api.clone())
+        .header("x-castlink-slot-access", &link.access)
+        .send()
+        .await
+        .map_err(|_| ReceiverError::Network)?;
+    if matches!(response.status().as_u16(), 403 | 410) {
+        return Err(ReceiverError::Revoked);
+    }
+    if !response.status().is_success() {
+        return Err(ReceiverError::Network);
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| ReceiverError::Network)? {
+        if data.len() + chunk.len() > 128 * 1024 {
+            return Err(ReceiverError::Response);
+        }
+        data.extend_from_slice(&chunk);
+    }
+    let result: Response = serde_json::from_slice(&data).map_err(|_| ReceiverError::Response)?;
+    if result.token.is_empty() || result.room.is_empty() || result.snapshot.source != link.source {
+        return Err(ReceiverError::Response);
+    }
+    Ok(result)
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReceiverStatus {
+    pub video_frames: u64,
+    pub audio_samples: u64,
+    pub width: u32,
+    pub height: u32,
+    pub invalid_frames: u64,
+    pub reader_restarts: u64,
+    pub connected: bool,
+    pub expects_video: bool,
+}
+pub struct ReceiverBuffer {
+    pub slot: SlotBuffer,
+    pub status: ReceiverStatus,
+    last_video: Instant,
+    generation: u64,
+    video_epoch: u64,
+    audio_epoch: u64,
+}
+impl ReceiverBuffer {
+    pub fn new() -> Self {
+        Self {
+            slot: SlotBuffer::new(1),
+            status: ReceiverStatus::default(),
+            last_video: Instant::now(),
+            generation: 1,
+            video_epoch: 1,
+            audio_epoch: 1,
+        }
+    }
+    fn clear_video(&mut self) {
+        self.video_epoch += 1;
+        self.slot.clear_video();
+        self.status.width = 0;
+        self.status.height = 0;
+        self.last_video = Instant::now();
+    }
+    fn clear_audio(&mut self) {
+        self.audio_epoch += 1;
+        self.slot.clear_audio();
+    }
+    fn reset(&mut self) {
+        self.generation += 1;
+        self.video_epoch += 1;
+        self.audio_epoch += 1;
+        let _ = self.slot.replace(self.generation);
+        self.status.width = 0;
+        self.status.height = 0;
+        self.last_video = Instant::now();
+    }
+}
+pub type SharedBuffer = Arc<Mutex<ReceiverBuffer>>;
+
+/// Copy I420 rows without SDK stride padding. Odd dimensions are cropped to even.
+fn pack_i420(
+    width: u32,
+    height: u32,
+    planes: [&[u8]; 3],
+    strides: [u32; 3],
+) -> Option<(u32, u32, Vec<u8>)> {
+    let (w, h) = (width & !1, height & !1);
+    if w == 0 || h == 0 || width > 3840 || height > 2160 {
+        return None;
+    }
+    let mut data = Vec::with_capacity(w as usize * h as usize * 3 / 2);
+    for (index, plane) in planes.iter().enumerate() {
+        let (cols, rows) = if index == 0 { (w, h) } else { (w / 2, h / 2) };
+        let stride = strides[index] as usize;
+        if stride < cols as usize {
+            return None;
+        }
+        for row in 0..rows as usize {
+            let start = row.checked_mul(stride)?;
+            data.extend_from_slice(plane.get(start..start.checked_add(cols as usize)?)?);
+        }
+    }
+    Some((w, h, data))
+}
+struct Reader {
+    task: JoinHandle<()>,
+    rtc_id: String,
+    video: bool,
+}
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+struct Binding {
+    publications: HashMap<TrackSid, RemoteTrackPublication>,
+    readers: HashMap<TrackSid, Reader>,
+}
+impl Binding {
+    fn new() -> Self {
+        Self {
+            publications: HashMap::new(),
+            readers: HashMap::new(),
+        }
+    }
+    fn clear(&mut self, buffer: &SharedBuffer) {
+        if let Ok(mut b) = buffer.lock() {
+            b.reset();
+            b.status.expects_video = false;
+        }
+        self.readers.clear();
+        for (_, p) in self.publications.drain() {
+            p.set_subscribed(false);
+        }
+    }
+    fn reconcile(
+        &mut self,
+        desired: Vec<RemoteTrackPublication>,
+        source: Source,
+        buffer: &SharedBuffer,
+    ) {
+        let ids: Vec<_> = desired.iter().map(|p| p.sid()).collect();
+        // Track replacements are local to one media kind. A camera mute or
+        // reader ending must not flush the microphone's PCM queue.
+        let (mut clear_video, mut clear_audio) = (false, false);
+        self.readers.retain(|id, r| {
+            let current = desired.iter().find(|p| p.sid() == *id).and_then(|p| {
+                if p.is_muted() {
+                    None
+                } else {
+                    p.track()
+                }
+            });
+            let stale = r.task.is_finished()
+                || current
+                    .map(|t| match t {
+                        RemoteTrack::Video(t) => t.rtc_track().id(),
+                        RemoteTrack::Audio(t) => t.rtc_track().id(),
+                    })
+                    .as_deref()
+                    != Some(&r.rtc_id);
+            if stale {
+                if r.video {
+                    clear_video = true;
+                } else {
+                    clear_audio = true;
+                }
+            }
+            !stale
+        });
+        if let Ok(mut b) = buffer.lock() {
+            if clear_video {
+                b.clear_video();
+            }
+            if clear_audio {
+                b.clear_audio();
+            }
+        }
+        self.publications.retain(|id, p| {
+            if ids.contains(id) {
+                true
+            } else {
+                p.set_subscribed(false);
+                false
+            }
+        });
+        let expects = desired.iter().any(|p| {
+            matches!(p.source(), TrackSource::Camera | TrackSource::Screenshare) && !p.is_muted()
+        });
+        let mut restart = false;
+        if let Ok(mut b) = buffer.lock() {
+            b.status.expects_video = expects;
+            if source == Source::Camera
+                && expects
+                && self.readers.values().any(|r| r.video)
+                && b.last_video.elapsed() > Duration::from_secs(8)
+            {
+                b.status.reader_restarts += 1;
+                b.clear_video();
+                restart = true;
+            }
+        }
+        if restart {
+            self.readers.retain(|_, r| !r.video);
+        }
+        for p in desired {
+            let id = p.sid();
+            if !self.publications.contains_key(&id) {
+                p.set_subscribed(true);
+                if p.simulcasted() && p.kind() == TrackKind::Video {
+                    p.set_video_quality(livekit::track::VideoQuality::High);
+                }
+                self.publications.insert(id.clone(), p.clone());
+            }
+            if p.is_muted() || self.readers.contains_key(&id) {
+                continue;
+            }
+            let Some(track) = p.track() else {
+                continue;
+            };
+            let (generation, video_epoch, audio_epoch) = {
+                let b = buffer.lock().unwrap();
+                (b.generation, b.video_epoch, b.audio_epoch)
+            };
+            let shared = buffer.clone();
+            let (rtc_id, task, video) = match track {
+                RemoteTrack::Video(track) => {
+                    let id = track.rtc_track().id();
+                    let mut stream = NativeVideoStream::new(track.rtc_track());
+                    (
+                        id,
+                        tokio::spawn(async move {
+                            while let Some(frame) = stream.next().await {
+                                if frame.buffer.width() > 3840 || frame.buffer.height() > 2160 {
+                                    continue;
+                                }
+                                let i420 = frame.buffer.to_i420();
+                                let (y, u, v) = i420.data();
+                                let (sy, su, sv) = i420.strides();
+                                let packed =
+                                    pack_i420(i420.width(), i420.height(), [y, u, v], [sy, su, sv]);
+                                let Ok(mut b) = shared.lock() else {
+                                    break;
+                                };
+                                if b.generation != generation || b.video_epoch != video_epoch {
+                                    break;
+                                }
+                                if let Some((width, height, data)) = packed {
+                                    if b.slot
+                                        .push_video(Frame {
+                                            generation,
+                                            width,
+                                            height,
+                                            data,
+                                        })
+                                        .is_ok()
+                                    {
+                                        b.status.video_frames += 1;
+                                        b.status.width = width;
+                                        b.status.height = height;
+                                        b.last_video = Instant::now();
+                                    }
+                                } else {
+                                    b.status.invalid_frames += 1;
+                                }
+                            }
+                        }),
+                        true,
+                    )
+                }
+                RemoteTrack::Audio(track) => {
+                    let id = track.rtc_track().id();
+                    let mut stream = NativeAudioStream::new(track.rtc_track(), 48_000, 2);
+                    (
+                        id,
+                        tokio::spawn(async move {
+                            while let Some(frame) = stream.next().await {
+                                let Ok(mut b) = shared.lock() else {
+                                    break;
+                                };
+                                if b.generation != generation || b.audio_epoch != audio_epoch {
+                                    break;
+                                }
+                                if frame.sample_rate == 48_000
+                                    && frame.num_channels == 2
+                                    && b.slot.push_audio(generation, &frame.data).is_ok()
+                                {
+                                    b.status.audio_samples += frame.data.len() as u64;
+                                }
+                            }
+                        }),
+                        false,
+                    )
+                }
+            };
+            self.readers.insert(
+                id,
+                Reader {
+                    task,
+                    rtc_id,
+                    video,
+                },
+            );
+        }
+    }
+}
+
+// Polling and reconnection do not run inside the decoder workers. Dropping the
+// stop sender is equivalent to stopping this receiver.
+pub async fn receive(
+    link: SlotLink,
+    buffer: SharedBuffer,
+    mut stop: watch::Receiver<bool>,
+) -> Result<(), ReceiverError> {
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(6))
+        .build()
+        .map_err(|_| ReceiverError::Network)?;
+    let mut binding = Binding::new();
+    let mut room: Option<Room> = None;
+    let mut events: Option<tokio::sync::mpsc::UnboundedReceiver<RoomEvent>> = None;
+    let mut accepted: Option<Snapshot> = None;
+    let mut last_revision = None;
+    let mut active_room = String::new();
+    // HTTP latency never blocks room event handling or decoder tasks.
+    let link = Arc::new(link);
+    let polling_link = link.clone();
+    let (updates, mut snapshots) = tokio::sync::mpsc::channel(1);
+    let mut polling = stop.clone();
+    let poll_task = tokio::spawn(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            if *polling.borrow() {
+                break;
+            }
+            tokio::select! {_=timer.tick()=>{},_=polling.changed()=>break}
+            let next =
+                tokio::select! {r=snapshot(&http,&polling_link)=>r,_=polling.changed()=>break};
+            let revoked = matches!(next, Err(ReceiverError::Revoked));
+            if updates.send(next).await.is_err() || revoked {
+                break;
+            }
+        }
+    });
+    let mut inspect = tokio::time::interval(Duration::from_millis(250));
+    inspect.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let result = loop {
+        if *stop.borrow() {
+            break Ok(());
+        }
+        tokio::select! {
+            _=stop.changed()=>break Ok(()),
+            next=snapshots.recv()=>{
+                let Some(next)=next else{break Err(ReceiverError::Closed);};
+                match next{
+                    Err(ReceiverError::Revoked)=>break Err(ReceiverError::Revoked),
+                    Err(_)=>{
+                        accepted=None;binding.clear(&buffer);
+                        if let Some(old)=room.take(){let _=old.close().await;}
+                        events=None;
+                    }
+                    Ok(next)=>{
+                        if active_room!=next.room{
+                            binding.clear(&buffer);accepted=None;
+                            if let Some(old)=room.take(){let _=old.close().await;}
+                            events=None;active_room=next.room;last_revision=None;
+                        }
+                        if last_revision.is_some_and(|old|old>next.snapshot.revision){continue;}
+                        last_revision=Some(next.snapshot.revision);
+                        if accepted.as_ref().is_some_and(|old|old.target!=next.snapshot.target||old.remote_pc_source!=next.snapshot.remote_pc_source||old.phase!=next.snapshot.phase){
+                            // Native SDK/SFU may retain the old peer-connection receiver after
+                            // unsubscribe/resubscribe to the same SID. Use a fresh per-slot
+                            // room for an assignment change; other slots are independent.
+                            binding.clear(&buffer);
+                            if let Some(old)=room.take(){let _=old.close().await;}
+                            events=None;
+                        }
+                        let assigned=next.snapshot.phase=="assigned"&&next.snapshot.target.is_some();
+                        accepted=Some(next.snapshot);
+                        if assigned&&room.as_ref().map_or(true,|r|r.connection_state()==ConnectionState::Disconnected){
+                            binding.clear(&buffer);
+                            if let Some(old)=room.take(){let _=old.close().await;}
+                            events=None;
+                            let mut options=RoomOptions::default();
+                            options.auto_subscribe=false;options.adaptive_stream=false;options.dynacast=false;
+                            options.single_peer_connection=false;options.join_retries=0;options.connect_timeout=Duration::from_secs(8);
+                            let joined=tokio::select!{r=Room::connect(&link.livekit,&next.token,options)=>r,_=stop.changed()=>break Ok(())};
+                            if let Ok((new,rx))=joined{
+                                if new.name()!=active_room{let _=new.close().await;break Err(ReceiverError::Response);}
+                                room=Some(new);events=Some(rx);
+                            }
+                        }
+                    }
+                }
+            }
+            _=inspect.tick()=>{},
+            _=async {match events.as_mut(){Some(rx)=>{let _=rx.recv().await;},None=>std::future::pending::<()>().await}}=>{}
+        }
+        let connected = room
+            .as_ref()
+            .is_some_and(|r| r.connection_state() == ConnectionState::Connected);
+        if let Ok(mut b) = buffer.lock() {
+            b.status.connected = connected;
+        }
+        if connected {
+            let desired = match (&room, &accepted) {
+                (Some(r), Some(s)) => selected(r, s, &link.studio),
+                _ => vec![],
+            };
+            binding.reconcile(desired, link.source, &buffer);
+        } else if !binding.publications.is_empty() {
+            binding.clear(&buffer);
+        }
+        if events.as_ref().is_some_and(|rx| rx.is_closed()) {
+            events = None;
+        }
+    };
+    poll_task.abort();
+    let _ = poll_task.await;
+    binding.clear(&buffer);
+    if let Ok(mut b) = buffer.lock() {
+        b.status.connected = false;
+    }
+    if let Some(room) = room {
+        let _ = room.close().await;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn link_keeps_capability_out_of_url_and_rejects_other_origin() {
+        let link = SlotLink::parse(
+            "https://studio.example/output/slot/a?source=screen#access=abc",
+            "https://studio.example",
+        )
+        .unwrap();
+        assert_eq!(link.livekit, "wss://studio.example");
+        assert!(!link.api.as_str().contains("abc"));
+        assert!(SlotLink::parse(
+            "https://other.example/output/slot/a#access=abc",
+            "https://studio.example"
+        )
+        .is_err());
+        assert!(SlotLink::parse("/output/slot/a#access=abc", "http://studio.example").is_err());
+    }
+    #[test]
+    fn assignment_requires_sid_and_admission_generation() {
+        let t = Target {
+            identity: "guest".into(),
+            participant_sid: Some("PA_1".into()),
+            session_id: "s".into(),
+            generation: Some(3),
+            legacy: false,
+        };
+        assert!(admits(
+            &t,
+            "PA_1",
+            r#"{"admissionId":"s","admissionGeneration":3}"#,
+            "studio-default"
+        ));
+        assert!(!admits(
+            &t,
+            "PA_2",
+            r#"{"admissionId":"s","admissionGeneration":3}"#,
+            "studio-default"
+        ));
+        assert!(!admits(
+            &t,
+            "PA_1",
+            r#"{"admissionId":"s","admissionGeneration":2}"#,
+            "studio-default"
+        ));
+    }
+    #[test]
+    fn packed_rows_drop_padding_and_odd_edges() {
+        let (w, h, bytes) = pack_i420(
+            3,
+            3,
+            [
+                &[1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0],
+                &[10, 0, 0, 0],
+                &[11, 0, 0, 0],
+            ],
+            [4, 2, 2],
+        )
+        .unwrap();
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(bytes, [1, 2, 4, 5, 10, 11]);
+        assert!(pack_i420(2, 2, [&[1], &[2], &[3]], [2, 1, 1]).is_none());
+    }
+    // Explicit opt-in; fixed loopback endpoints and synthetic media only.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires an isolated LiveKit dev server on 127.0.0.1:17880"]
+    async fn local_livekit_camera_audio_and_unassignment() {
+        use livekit::webrtc::{
+            audio_frame::AudioFrame,
+            audio_source::{native::NativeAudioSource, AudioSourceOptions, RtcAudioSource},
+            video_frame::{I420Buffer, VideoFrame, VideoRotation},
+            video_source::{native::NativeVideoSource, RtcVideoSource, VideoResolution},
+        };
+        use std::io::{Read, Write};
+        let pub_token =
+            std::env::var("CASTLINK_LOCAL_PUBLISHER_TOKEN").expect("local fixture token");
+        let sub_token =
+            std::env::var("CASTLINK_LOCAL_RECEIVER_TOKEN").expect("local fixture token");
+        let endpoint = "ws://127.0.0.1:17880";
+        let mut options = RoomOptions::default();
+        options.auto_subscribe = false;
+        options.join_retries = 0;
+        options.single_peer_connection = false;
+        let (publisher, _events) = Room::connect(endpoint, &pub_token, options)
+            .await
+            .expect("local publisher");
+        let sid = publisher.local_participant().sid().to_string();
+        let video = NativeVideoSource::new(
+            VideoResolution {
+                width: 640,
+                height: 360,
+            },
+            false,
+        );
+        let audio = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 2, 100);
+        let vt =
+            LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(video.clone()));
+        let at = LocalAudioTrack::create_audio_track("mic", RtcAudioSource::Native(audio.clone()));
+        publisher
+            .local_participant()
+            .publish_track(
+                LocalTrack::Video(vt),
+                TrackPublishOptions {
+                    source: TrackSource::Camera,
+                    simulcast: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        publisher
+            .local_participant()
+            .publish_track(
+                LocalTrack::Audio(at),
+                TrackPublishOptions {
+                    source: TrackSource::Microphone,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let video_task = tokio::spawn(async move {
+            loop {
+                let mut buffer = I420Buffer::new(640, 360);
+                let (y, u, v) = buffer.data_mut();
+                y.fill(180);
+                u.fill(128);
+                v.fill(128);
+                video.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, buffer));
+                tokio::time::sleep(Duration::from_millis(33)).await;
+            }
+        });
+        let audio_task = tokio::spawn(async move {
+            let mut phase = 0usize;
+            loop {
+                let samples: Vec<i16> = (0..480)
+                    .flat_map(|_| {
+                        let value = (5000.0
+                            * (phase as f64 * 440.0 * std::f64::consts::TAU / 48000.0).sin())
+                            as i16;
+                        phase += 1;
+                        [value, value]
+                    })
+                    .collect();
+                let frame = AudioFrame {
+                    data: samples.into(),
+                    sample_rate: 48000,
+                    num_channels: 2,
+                    samples_per_channel: 480,
+                };
+                if audio.capture_frame(&frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let make_body = |revision: u64, assigned: bool| {
+            let target = if assigned {
+                serde_json::json!({"identity":"rust-test-publisher","participantSid":sid,"sessionId":"test-admission","generation":1})
+            } else {
+                serde_json::Value::Null
+            };
+            serde_json::json!({"snapshot":{"revision":revision,"phase":if assigned{"assigned"}else{"empty"},"target":target,"source":"camera"},"token":sub_token,"room":"rust-local-test"}).to_string()
+        };
+        let body = Arc::new(Mutex::new(make_body(1, true)));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let fixture_body = body.clone();
+        let fixture_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = fixture_stop.clone();
+        let fixture = std::thread::spawn(move || {
+            while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                        let mut req = [0; 4096];
+                        let _ = stream.read(&mut req);
+                        let body = fixture_body.lock().unwrap().clone();
+                        let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+        // The loopback HTTP endpoint is constructed only inside this test.
+        // The public parser always requires same-origin HTTPS/WSS.
+        let link = SlotLink {
+            api: Url::parse(&format!("http://{addr}/api/caster-slot-output")).unwrap(),
+            livekit: endpoint.into(),
+            access: "fixture".into(),
+            studio: "studio-default".into(),
+            source: Source::Camera,
+        };
+        let buffer = Arc::new(Mutex::new(ReceiverBuffer::new()));
+        let (stop, rx) = watch::channel(false);
+        let receiver = tokio::spawn(receive(link, buffer.clone(), rx));
+        let media = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                {
+                    let mut b = buffer.lock().unwrap();
+                    if b.status.video_frames >= 15 && b.status.audio_samples >= 48000 {
+                        let frame = b.slot.video_for_tick().unwrap();
+                        assert_eq!((frame.width, frame.height), (640, 360));
+                        assert!(frame.data[0] > 140);
+                        let mut out = [0; 4800];
+                        b.slot.read_audio(&mut out).unwrap();
+                        if out.iter().any(|s| s.abs() > 100) {
+                            break;
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        let before = buffer.lock().unwrap().status;
+        *body.lock().unwrap() = make_body(2, false);
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        let cleared = {
+            let mut b = buffer.lock().unwrap();
+            b.slot.video_for_tick().is_none() && !b.status.expects_video
+        };
+        let after = buffer.lock().unwrap().status;
+        // Delayed snapshots must not restore an assignment that was released.
+        *body.lock().unwrap() = make_body(1, true);
+        tokio::time::sleep(Duration::from_millis(1400)).await;
+        let final_status = buffer.lock().unwrap().status;
+        *body.lock().unwrap() = make_body(3, true);
+        let resumed = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                {
+                    let b = buffer.lock().unwrap();
+                    if b.status.video_frames >= final_status.video_frames + 10
+                        && b.status.audio_samples >= final_status.audio_samples + 24000
+                    {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        let resumed_status = buffer.lock().unwrap().status;
+        let _ = stop.send(true);
+        let stopped_receiver = receiver.await;
+        video_task.abort();
+        audio_task.abort();
+        let _ = publisher.close().await;
+        fixture_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        fixture.join().unwrap();
+        println!(
+            "local decoded frames={} audio samples={} resolution={}x{}",
+            before.video_frames, before.audio_samples, before.width, before.height
+        );
+        assert!(media.is_ok(), "no decoded audio/video");
+        assert!(cleared, "unassigned buffer retains a previous caster");
+        assert_eq!(after.video_frames, final_status.video_frames);
+        assert_eq!(after.audio_samples, final_status.audio_samples);
+        assert!(
+            resumed.is_ok(),
+            "reassignment did not resume audio and video"
+        );
+        println!(
+            "reassigned frames={} audio samples={}",
+            resumed_status.video_frames - final_status.video_frames,
+            resumed_status.audio_samples - final_status.audio_samples
+        );
+        assert!(matches!(stopped_receiver, Ok(Ok(()))));
+    }
+}
