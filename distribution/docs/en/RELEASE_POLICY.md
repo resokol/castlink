@@ -1,5 +1,9 @@
 # CastLink releases
 
+## Source and artifact recoverability (2026-12-09)
+
+A build is not complete until its full Git SHA and all build inputs are saved, a durable Git ref or verified Git bundle and an independent source copy are recoverable, and the exact artifact URL/path, SHA-256, manifest, test evidence and rollback are recorded outside the temporary build environment. Verify source recovery and artifact hash before release. Store internal paths, credentials and server data in an authorized private location, never public release notes. Preserve unique sources and the previous working build.
+
 [Русский](../../RELEASE_POLICY.md) · English · [简体中文](../zh-CN/RELEASE_POLICY.md)
 
 - `resokol/castlink` is the single public repository for source under [MIT](../../../LICENSE), packages, checksums and instructions. The old `resokol/castlink-releases` address redirects here; existing manifests retain it for compatibility.
