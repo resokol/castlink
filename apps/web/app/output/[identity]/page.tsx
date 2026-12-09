@@ -122,7 +122,7 @@ export default function OutputPage() {
       }
       bindings.retain(selected);
       if (!targetFound) clearFeed();
-      resumePlayback(true, "room-reconnected");
+      resumePlayback();
     };
 
     const stopJoinServices = () => {
@@ -225,6 +225,7 @@ export default function OutputPage() {
       if (!canPlay()) return;
       setStatus("");
       restoreTarget();
+      resumePlayback(true, "room-reconnected");
     };
     const disconnected = (reason?: DisconnectReason) => {
       stopJoinServices();

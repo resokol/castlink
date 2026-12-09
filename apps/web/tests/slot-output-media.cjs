@@ -129,12 +129,15 @@ function makePublication(source,video,calls) {
     await stats.pending;
     return report;
   }};
-  return {source,kind,track,stats,trackSid:source,isSubscribed:false,isMuted:false,
-    setSubscribed(value){this.isSubscribed=value;},setVideoQuality(value){calls.quality.push([source,value]);}};
+  return {source,kind,track,stats,trackSid:source,isSubscribed:false,isDesired:false,isMuted:false,
+    setSubscribed(value){this.isDesired=value;this.isSubscribed=value;calls.subscribed.push([source,value]);},setVideoQuality(value){calls.quality.push([source,value]);}};
 }
 
 async function testSource(sourceMode, abortSignal) {
   const f=makeFixture(sourceMode, abortSignal);f.mount();await f.flushTimers();f.render();f.room().emit(f.RoomEvent.TrackSubscribed);f.render();
+  const pendingPublication=sourceMode==='screen'?f.screen:f.camera;
+  if(pendingPublication){const count=f.calls.subscribed.length;pendingPublication.isSubscribed=false;f.room().emit(f.RoomEvent.TrackPublished);assert.equal(f.calls.subscribed.length,count,'do not resend subscription while desired state already matches');pendingPublication.isSubscribed=true;}
+
   assert.equal(f.calls.requests.length,1,`${sourceMode} sends the output request even without AbortSignal static helpers`);
   assert.equal(f.room().connectOptions.subscriberAllowPause,false,'a stable slot uses the production congestion policy');
   assert.equal(f.calls.requests[0].signal.aborted,false,'completed request is not aborted');

@@ -86,7 +86,7 @@ function Output(){
      const wanted=snapshot.phase==="assigned"&&(source==="screen"?!!aliased||!!match&&!snapshot.remotePcSource&&[Track.Source.ScreenShare,Track.Source.ScreenShareAudio].includes(publication.source):!!match&&[Track.Source.Camera,Track.Source.Microphone].includes(publication.source));
      if(wanted)hasTarget=true;
      if(wanted&&publication.kind===Track.Kind.Video)publication.setVideoQuality(VideoQuality.HIGH);
-     if(publication.isSubscribed!==wanted)publication.setSubscribed(wanted);
+     if(publication.isDesired!==wanted)publication.setSubscribed(wanted);
      if(publication.track){
       if(wanted&&!publication.isMuted&&target){
        if(!receiverBlocked(publication.track))controller.trackSubscribed(publication.track,target,snapshot.revision);

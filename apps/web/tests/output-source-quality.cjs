@@ -8,7 +8,7 @@ const Track = { Source:{Camera:'camera',Microphone:'microphone',ScreenShare:'scr
 const settle = ()=>new Promise(resolve=>setImmediate(resolve));
 async function check(source, bitrate) {
   let cursor=0; const hooks=[],effects=[],cleanups=[],rooms=[],timers=[],requests=[],connectTokens=[];
-  let feedClears=0;
+  let feedClears=0;const audioResets=[];
   const react={
     useState(initial){const i=cursor++; if(!hooks[i])hooks[i]={value:initial};return[hooks[i].value,value=>hooks[i].value=value];},
     useRef(initial){const i=cursor++;return hooks[i]??={current:initial};},
@@ -41,11 +41,12 @@ async function check(source, bitrate) {
       'livekit-client':{Room,RoomEvent,Track,DisconnectReason,ConnectionState,VideoQuality:{LOW:0,MEDIUM:1,HIGH:2}},
       '@/components/I18nProvider':{useI18n:()=>({t:x=>x,locale:'en'})},
       '@/lib/video-rotation':{useVideoRotation(){}},
-      '@/lib/output-track-bindings':{createOutputTrackBindings:()=>({clear(){feedClears++;},attach(){},detach(){},retain(){},inspectVideoPlayback:async()=>{},inspectAudio(){},resumeAudio:async()=>'idle'})},
+      '@/lib/output-track-bindings':{createOutputTrackBindings:()=>({clear(){feedClears++;},attach(){},detach(){},retain(){},inspectVideoPlayback:async()=>{},inspectAudio(){},resumeAudio:async(reset,reason)=>{audioResets.push({reset,reason});return'idle';}})},
       '@/lib/livekit-url':{getLiveKitUrl:()=>'wss://example.test'},
       '@/lib/rtc-telemetry':{startRoomTelemetry:()=>()=>{}}
     });
     for(let pass=0;pass<2;pass++){cursor=0;page.default();while(effects.length){const cleanup=effects.shift()();if(cleanup)cleanups.push(cleanup);}await settle();}
+    assert.equal(audioResets.filter(x=>x.reset).length,0,"ordinary subscription restoration cannot reset audio retry budget");
     const room=rooms.at(-1),wanted=source==='screen'?screen:camera,other=source==='screen'?camera:screen;
     const tokenUrl=new URL(requests[0].url,'https://example.test');
     assert.equal(tokenUrl.pathname,'/api/token');
@@ -63,7 +64,7 @@ async function check(source, bitrate) {
     room.emit(RoomEvent.SignalReconnecting);
     assert.equal(feedClears,previousClears,'signal-only resume preserves existing decoded media');
     room.state=ConnectionState.Connected;
-    wanted.quality=undefined;room.emit(RoomEvent.Reconnected);assert.equal(wanted.quality,2,'highest layer restored on reconnect');
+    wanted.quality=undefined;room.emit(RoomEvent.Reconnected);assert.equal(wanted.quality,2,'highest layer restored on reconnect');assert.ok(audioResets.some(x=>x.reset&&x.reason==="room-reconnected"));
     const next=publication(wanted.source);participant.trackPublications.set(wanted.source,next);
     room.emit(RoomEvent.TrackPublished,next,participant);
     room.emit(RoomEvent.TrackSubscribed,{kind:'video',source:wanted.source},next,participant);
