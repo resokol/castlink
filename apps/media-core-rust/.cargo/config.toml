@@ -1,0 +1,5 @@
+# The prebuilt Windows WebRTC library uses the static MSVC runtime (/MT).
+# Apply the same runtime to Rust and cc/cxx-generated C++ bridge objects.
+# Both cargo test and the packaged desktop worker must use this setting.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
