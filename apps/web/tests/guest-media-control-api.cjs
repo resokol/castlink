@@ -117,7 +117,7 @@ const report=(extra={})=>post({action:'report',participantSid:participant.sid,st
   participant={...participant,sid:'PA-5'};
   assert.equal((await report({commandId:replacedSidCommand.id,state:{...state,audioProfile:'raw'}})).status,409,'a new SID cannot acknowledge an ordinary command issued to its predecessor');
   assert.equal((await report({commandId:replacedSidCommand.id,participantSid:'PA-4',error:'old failure'})).status,409,'late failure from ordinary media commands is also scoped to the old SID');
-  assert.equal((await(await get()).json()).command,undefined,'stale ordinary intent does not block a command for the replacement SID');
+  const replacedView=await(await get()).json();assert.equal(replacedView.command,undefined,'stale ordinary intent does not block a command for the replacement SID');assert.equal(replacedView.result.id,replacedSidCommand.id);assert.equal(replacedView.result.ok,false);assert.match(replacedView.result.error,/переподключился/);
   assert.equal((await post({action:'command',participantSid:'PA-5',patch:{audioProfile:'speech'}})).status,200);
   const beforeRestart=sent.at(-1).command;
   const freshStore={exports:{}};

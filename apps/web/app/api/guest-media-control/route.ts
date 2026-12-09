@@ -57,8 +57,8 @@ async function handle(request: NextRequest, body: Record<string, unknown>) {
   if (!metadata || metadata.role !== "guest" || !scopeMatches(metadata, studioId)) return new NextResponse(null, { status: 403 });
   // Only a route-change command can deliberately rejoin before its ACK.
   if (entry.command && entry.command.participantSid !== participant.sid && !entry.command.patch.connectionRoute) {
+    entry.result = { id: entry.command.id, ok: false, error: "Гость переподключился. Команда отменена." };
     entry.command = undefined;
-    entry.result = undefined;
   }
   if (!guestProof || participant.sid !== entry.command?.participantSid || !body.error) {
     entry.touchedAt = Date.now();
