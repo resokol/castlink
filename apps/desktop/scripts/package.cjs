@@ -53,7 +53,9 @@ async function main(){
     const {build,Platform,Arch}=require('electron-builder');
     const portableName=vmixPilotBuild?(rustMedia?'CastLink-Rust-Media-Pilot-':'CastLink-vMix-Pilot-')+info.version+'-'+short+'-Windows-x64.exe':names.unified;
     const pilotOptions=vmixPilotBuild?{appId:rustMedia?'ru.castlink.client.vmix-rust-pilot':'ru.castlink.client.vmix-pilot',productName:rustMedia?'CastLink Rust Media Pilot':'CastLink vMix Pilot',protocols:[],publish:null}:{};
-    const files=await build({projectDir:desktop,config:{extends:path.join(desktop,'electron-builder.yml'),afterPack:path.join(__dirname,'windows-wer.cjs'),directories:{app:stage,output:out},electronVersion:info.electron,extraResources,portable:{artifactName:portableName,requestExecutionLevel:'user'},artifactName:names.portable,nsis:{artifactName:names.installer},...pilotOptions},targets:Platform.WINDOWS.createTarget(vmixPilotBuild?['portable']:['zip','nsis','portable'],Arch.x64)});
+    const installerName=rustMedia?'CastLink-Rust-Media-Pilot-'+info.version+'-'+short+'-setup.exe':names.installer;
+    const nsis=rustMedia?{artifactName:installerName,include:'build/rust-pilot-installer.nsh',shortcutName:'CastLink Rust Media Pilot',uninstallDisplayName:'CastLink Rust Media Pilot',allowToChangeInstallationDirectory:false,perMachine:false,allowElevation:false,deleteAppDataOnUninstall:false}: {artifactName:installerName};
+    const files=await build({projectDir:desktop,config:{extends:path.join(desktop,'electron-builder.yml'),afterPack:path.join(__dirname,'windows-wer.cjs'),directories:{app:stage,output:out},electronVersion:info.electron,extraResources,portable:{artifactName:portableName,requestExecutionLevel:'user'},artifactName:names.portable,nsis,...pilotOptions},targets:Platform.WINDOWS.createTarget(rustMedia?['nsis','portable']:vmixPilotBuild?['portable']:['zip','nsis','portable'],Arch.x64)});
     const hashes=[];
     for(const file of files){if(!/\.(zip|exe)$/.test(file))continue;const bytes=fs.readFileSync(file);hashes.push(`${crypto.createHash('sha256').update(bytes).digest('hex')}  ${path.basename(file)}`);}
     const manifest=JSON.stringify(info,null,2)+'\n';

@@ -38,13 +38,31 @@ jobs:
         run: cargo test --locked --features desktop-worker --target x86_64-pc-windows-msvc
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @castlink/desktop test
-      - name: Build isolated portable pilot
+      - name: Build isolated installer and portable pilot
         id: artifacts
         run: pnpm --filter @castlink/desktop package:win --vmix-pilot --rust-media
       - name: Verify staged Rust worker and artifact identity
         env:
           PILOT_DIRECTORY: ${{ steps.artifacts.outputs.artifactDirectory }}
         run: node apps/desktop/scripts/verify-rust-pilot.cjs
+      - name: Install pilot in isolated Windows runner and verify resources
+        env:
+          PILOT_DIRECTORY: ${{ steps.artifacts.outputs.artifactDirectory }}
+        run: |
+          $setup = @(Get-ChildItem -LiteralPath $env:PILOT_DIRECTORY -Filter 'CastLink-Rust-Media-Pilot-*-setup.exe')
+          if ($setup.Count -ne 1) { throw 'Missing isolated pilot setup' }
+          $process = Start-Process -FilePath $setup[0].FullName -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Pilot install failed: $($process.ExitCode)" }
+          $entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'CastLink Rust Media Pilot')
+          if ($entries.Count -ne 1 -or -not $entries[0].InstallLocation) { throw 'Pilot isolated installation missing' }
+          $root = $entries[0].InstallLocation.Trim('"')
+          $exe = Join-Path $root 'CastLink Rust Media Pilot.exe'
+          $worker = Join-Path $root 'resources\vmix\castlink-media-core.exe'
+          if (-not (Test-Path -LiteralPath $exe) -or -not (Test-Path -LiteralPath $worker)) { throw 'Installed pilot missing' }
+          if ((Test-Path (Join-Path $root 'resources\setup')) -or (Test-Path (Join-Path $root 'resources\updater'))) { throw 'Stable setup or updater in pilot' }
+          $info = & $worker --worker-info | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $info.protocol -ne 1 -or ($info.modes -join ',') -ne 'ndi,srt,omt') { throw 'Installed Rust worker failed' }
+          Write-Host 'Isolated installed Rust worker verified'
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: CastLink-Rust-Pilot-${{ github.sha }}

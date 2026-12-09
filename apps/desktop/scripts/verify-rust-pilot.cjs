@@ -5,20 +5,21 @@ function verifyPilot(directory,commit,probe=executable=>JSON.parse(execFileSync(
   assert.match(commit,/^[a-f0-9]{40}$/);
   const manifest=JSON.parse(fs.readFileSync(path.join(directory,'manifest.json'),'utf8'));
   assert.equal(manifest.sourceCommit,commit);
-  assert.equal(manifest.track,'vmix-pilot');assert.equal(manifest.rustMedia,true);
-  assert.equal(manifest.vmixPilotBuild,true);assert.equal(manifest.updateChecks,false);
-  assert.equal(manifest.manualUpdate,false);assert.equal(manifest.protocolRegistration,false);
-  assert.equal(manifest.serverSetup,false);assert.match(manifest.version,/-vmix\.3\.rust\.2$/);
+  assert.equal(manifest.track,'rust-pilot');assert.equal(manifest.rustMedia,true);
+  assert.equal(manifest.vmixPilotBuild,true);assert.equal(manifest.updateChecks,true);
+  assert.equal(manifest.manualUpdate,true);assert.equal(manifest.protocolRegistration,false);
+  assert.equal(manifest.serverSetup,false);assert.match(manifest.version,/-vmix\.3\.rust\.3$/);
   const portable='CastLink-Rust-Media-Pilot-'+manifest.version+'-'+commit.slice(0,12)+'-Windows-x64.exe';
+  const installer='CastLink-Rust-Media-Pilot-'+manifest.version+'-'+commit.slice(0,12)+'-setup.exe';
   const entries=fs.readFileSync(path.join(directory,'SHA256SUMS'),'utf8').trim().split(/\r?\n/);
-  for(const name of [portable,'manifest.json']){
+  for(const name of [portable,installer,'manifest.json']){
     const expected=crypto.createHash('sha256').update(fs.readFileSync(path.join(directory,name))).digest('hex');
     assert.ok(entries.includes(expected+'  '+name),'Missing or invalid checksum: '+name);
   }
   const binary=path.join(directory,'win-unpacked','resources','vmix','castlink-media-core.exe');
   assert.ok(fs.statSync(binary).isFile());
   const info=probe(binary);assert.equal(info.protocol,1);assert.deepEqual(info.modes,['ndi','srt','omt']);
-  return {version:manifest.version,sourceCommit:commit,portable,worker:info};
+  return {version:manifest.version,sourceCommit:commit,portable,installer,worker:info};
 }
 module.exports={verifyPilot};
 if(require.main===module){

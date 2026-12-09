@@ -169,3 +169,33 @@ test('RC9 discovers complete stable 1.0.0 in each desktop channel and refuses in
   assert.equal(updates.selectUpdate([rc,partial,malformed],current),null);
  }
 });
+
+function rustRelease(version='1.0.5-vmix.3.rust.4',commit=later){
+ const tag='rust-pilot-v'+version+'-'+commit;
+ const names=['CastLink-Rust-Media-Pilot-'+version+'-'+commit+'-setup.exe','manifest.json','SHA256SUMS'];
+ return {tag_name:tag,published_at:'2026-12-09T00:00:00Z',draft:false,prerelease:true,assets:names.map(name=>({name,state:'uploaded',size:128,browser_download_url:'https://github.com/resokol/castlink/releases/download/'+tag+'/'+name}))};
+}
+test('Rust channel accepts only complete canonical prerelease installers and never stable/server/portable-only',()=>{
+ const current={track:'rust-pilot',version:'1.0.5-vmix.3.rust.3',sourceCommit:hash+'a'.repeat(28)};
+ const next=rustRelease(),stable=release('client','9.0.0',later),server=release('server-setup','9.0.0',later);
+ assert.equal(updates.selectUpdate([stable,server,next],current).tag,next.tag_name);
+ assert.equal(updates.selectUpdate([next],{track:'client',version:'1.0.0'}),null);
+ for(const bad of [{...next,prerelease:false},{...next,assets:next.assets.slice(1)},rustRelease('1.0.5-vmix.3.rust.2'),rustRelease('9.0.0'),{...next,assets:next.assets.map(a=>({...a,browser_download_url:a.browser_download_url.replace('/castlink/','/castlink-releases/')}))}])assert.equal(updates.selectUpdate([bad],current),null);
+});
+test('Rust updater verifies manifest identity and checksum before downloading installer',async()=>{
+ const directory=temporary();try{
+  const item=updates.selectUpdate([rustRelease()],{track:'rust-pilot',version:'1.0.5-vmix.3.rust.3'}),bytes=Buffer.from('verified pilot installer');
+  const manifest={track:'rust-pilot',rustMedia:true,vmixPilotBuild:true,version:item.version,tag:item.tag,sourceCommit:item.commit+'b'.repeat(28),updateChecks:true,manualUpdate:true,serverSetup:false,protocolRegistration:false};
+  const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
+  let wrong=false,downloaded=0;
+  const fetch=async url=>{const m=JSON.stringify(wrong?{...manifest,track:'client'}:manifest);if(url.endsWith('SHA256SUMS'))return new Response(sha(bytes)+'  '+item.installer.name+'\n'+sha(m)+'  manifest.json\n');if(url.endsWith('manifest.json'))return new Response(m);downloaded++;return new Response(bytes);};
+  const result=await updates.downloadInstaller(item,{directory,fetch});assert.deepEqual(fs.readFileSync(result.file),bytes);result.cleanup();assert.equal(downloaded,1);
+  wrong=true;await assert.rejects(updates.downloadInstaller(item,{directory,fetch}),/pilot manifest/i);assert.equal(downloaded,1);
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
+});
+test('Rust update never invokes system updater or enumerates server installations',async()=>{
+ const directory=temporary();try{
+  const calls=[],controller=updates.createUpdateController({userData:directory,current:{track:'rust-pilot',version:'1.0.5-vmix.3.rust.3'},launchPersistent:async()=>{throw Error('must not launch');},getServers:async()=>{throw Error('must not scan');},fetchReleases:async()=>[rustRelease()],showMessage:async value=>{calls.push(value.message);return{response:1,checkboxChecked:false};},download:async()=>({file:'pilot.exe',cleanup(){}}),install:async file=>calls.push(file)});
+  await controller.check({manual:true});assert.match(calls[0],/Rust Media Pilot/);assert.equal(calls.at(-1),'pilot.exe');
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
+});

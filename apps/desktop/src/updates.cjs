@@ -14,22 +14,25 @@ function compareVersions(left,right){
     if(nx!==ny)return nx?-1:1;return x[i]>y[i]?1:-1;
   }return 0;
 }
+const RUST_VERSION=/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-vmix\.3\.rust\.(?:0|[1-9]\d*)$/;
+const tracks=['client','server-setup','rust-pilot'];
 function releaseInfo(release,track){
-  if(!release||release.draft||!['client','server-setup'].includes(track))return null;
+  if(!release||release.draft||!tracks.includes(track))return null;
   const match=new RegExp(`^${track}-v(.+)-([a-f0-9]{12})$`).exec(release.tag_name||'');
   if(!match||!VERSION.test(match[1])||!Number.isFinite(Date.parse(release.published_at)))return null;
-  return {tag:release.tag_name,version:match[1],commit:match[2],published:Date.parse(release.published_at),assets:release.assets};
+  if(track==='rust-pilot'&&(release.prerelease!==true||!RUST_VERSION.test(match[1])))return null;
+  return {track,tag:release.tag_name,version:match[1],commit:match[2],published:Date.parse(release.published_at),assets:release.assets};
 }
 function releaseAsset(info,name){
   const found=(info.assets||[]).filter(asset=>asset.name===name);
-  const expected=[REPOSITORY,'resokol/castlink-releases'].map(repository=>`https://github.com/${repository}/releases/download/${info.tag}/${name}`);
+  const expected=(info.track==='rust-pilot'?[REPOSITORY]:[REPOSITORY,'resokol/castlink-releases']).map(repository=>`https://github.com/${repository}/releases/download/${info.tag}/${name}`);
   const url=found[0]?.browser_download_url;
-  const maximum=name==='SHA256SUMS'?1024*1024:name.endsWith('-setup.exe')?2*1024*1024*1024:64*1024*1024*1024;
+  const maximum=['SHA256SUMS','manifest.json'].includes(name)?1024*1024:name.endsWith('-setup.exe')?2*1024*1024*1024:64*1024*1024*1024;
   if(found.length!==1||found[0].state!=='uploaded'||!Number.isSafeInteger(found[0].size)||found[0].size<=0||found[0].size>maximum||!expected.includes(url))throw Error('Release asset is unavailable');
   return {name,url};
 }
 function selectUpdate(releases,current){
-  if(!current||!VERSION.test(current.version)||!['client','server-setup'].includes(current.track))return null;
+  if(!current||!VERSION.test(current.version)||!tracks.includes(current.track)||current.track==='rust-pilot'&&!RUST_VERSION.test(current.version))return null;
   const entries=releases.map(release=>releaseInfo(release,current.track)).filter(Boolean);
   const installed=entries.find(entry=>entry.version===current.version&&entry.commit===current.sourceCommit?.slice(0,12));
   const candidates=entries.filter(entry=>{
@@ -40,6 +43,10 @@ function selectUpdate(releases,current){
     if(current.track==='client'){
       latest.installer=releaseAsset(latest,`CastLink-Client-${latest.version}-${latest.commit}-setup.exe`);
       latest.checksums=releaseAsset(latest,'SHA256SUMS');
+    }else if(current.track==='rust-pilot'){
+      latest.installer=releaseAsset(latest,`CastLink-Rust-Media-Pilot-${latest.version}-${latest.commit}-setup.exe`);
+      latest.checksums=releaseAsset(latest,'SHA256SUMS');
+      latest.manifest=releaseAsset(latest,'manifest.json');
     }else for(const name of ['CastLink-Windows.zip','CastLink-Linux.tar.gz','CastLink-Provisioning.json','manifest.json','SHA256SUMS','CastLink-ThirdParty-Sources.tar.gz','CastLink-ThirdParty-Office-Sources.tar.gz'])releaseAsset(latest,name);
     return latest;
   }catch{}
@@ -67,7 +74,15 @@ async function downloadInstaller(info,{directory=os.tmpdir(),fetch=globalThis.fe
   // Revalidate even if a caller retained an older selection object.
   const installer=releaseAsset(info,info.installer.name),checksums=releaseAsset(info,'SHA256SUMS');
   const signal=AbortSignal.timeout(10*60*1000),options={headers:{'User-Agent':'CastLink-Client'},signal};
-  const checksum=parseChecksum(await boundedText(await fetch(checksums.url,options),1024*1024),installer.name);
+  const sums=await boundedText(await fetch(checksums.url,options),1024*1024);
+  const checksum=parseChecksum(sums,installer.name);
+  if(info.track==='rust-pilot'){
+    if(!RUST_VERSION.test(info.version)||info.tag!==`rust-pilot-v${info.version}-${info.commit}`||installer.name!==`CastLink-Rust-Media-Pilot-${info.version}-${info.commit}-setup.exe`)throw Error('Invalid pilot update');
+    const manifestText=await boundedText(await fetch(releaseAsset(info,'manifest.json').url,options),1024*1024);
+    if(crypto.createHash('sha256').update(manifestText).digest('hex')!==parseChecksum(sums,'manifest.json'))throw Error('Pilot manifest checksum mismatch');
+    const m=JSON.parse(manifestText);
+    if(m.track!=='rust-pilot'||m.rustMedia!==true||m.vmixPilotBuild!==true||m.version!==info.version||m.tag!==info.tag||!/^[a-f0-9]{40}$/.test(m.sourceCommit||'')||m.sourceCommit.slice(0,12)!==info.commit||m.updateChecks!==true||m.manualUpdate!==true||m.serverSetup!==false||m.protocolRegistration!==false)throw Error('Invalid pilot manifest');
+  }
   fs.mkdirSync(directory,{recursive:true});
   const work=fs.mkdtempSync(path.join(directory,'castlink-client-update-')),file=path.join(work,installer.name);
   const cleanup=()=>fs.rmSync(work,{recursive:true,force:true});
@@ -86,7 +101,7 @@ function cleanupDownloads(directory){
   for(const entry of entries)try{
     if(!entry.isDirectory()||entry.isSymbolicLink()||!/^castlink-client-update-[A-Za-z0-9]{6}$/.test(entry.name))continue;
     const folder=path.join(directory,entry.name),files=fs.readdirSync(folder,{withFileTypes:true});
-    if(files.every(file=>file.isFile()&&!file.isSymbolicLink()&&/^CastLink-Client-[0-9A-Za-z.-]+-[a-f0-9]{12}-setup\.exe$/.test(file.name)))fs.rmSync(folder,{recursive:true,force:true});
+    if(files.every(file=>file.isFile()&&!file.isSymbolicLink()&&/^CastLink-(?:Client|Rust-Media-Pilot)-[0-9A-Za-z.-]+-[a-f0-9]{12}-setup\.exe$/.test(file.name)))fs.rmSync(folder,{recursive:true,force:true});
   }catch{} // Windows retains an installer that is still running; retry next launch.
 }
 async function launchInstaller(file,{platform=process.platform,spawn=require('node:child_process').spawn,onStarted=()=>{}}={}){
@@ -151,14 +166,15 @@ function createUpdateController({userData,current,getServers=()=>[],getLocale=()
   return {automatic:()=>automatic,setAutomatic,async check({manual=false,locale}={}){
     if(busy||!manual&&!automatic)return;busy=true;const t=TEXT[locale]||TEXT[getLocale()]||TEXT.ru;let artifact,actionAttempted=false;
     try{
-      if(manual&&launchPersistent&&await launchPersistent({locale:locale||getLocale()}))return;
-      const releases=await discover(),servers=await getServers(),items=[current,...servers].map(build=>({build,update:selectUpdate(releases,build)})).filter(item=>item.update);
-      if(!items.length&&manual){const answer=await showMessage({type:'info',title:t.title,message:t.latest,detail:t.unknown,buttons:[t.ok],checkboxLabel:t.disable,checkboxChecked:!automatic});setAutomatic(!answer.checkboxChecked);}
+      const pilot=current?.track==='rust-pilot';
+      if(!pilot&&manual&&launchPersistent&&await launchPersistent({locale:locale||getLocale()}))return;
+      const releases=await discover(),servers=pilot?[]:await getServers(),items=[current,...servers].map(build=>({build,update:selectUpdate(releases,build)})).filter(item=>item.update);
+      if(!items.length&&manual){const answer=await showMessage({type:'info',title:t.title,message:t.latest,detail:pilot?'CastLink Rust Media Pilot':t.unknown,buttons:[t.ok],checkboxLabel:t.disable,checkboxChecked:!automatic});setAutomatic(!answer.checkboxChecked);}
       for(const {build,update}of items){
         // A choice to disable checks takes effect immediately for both channels.
         if(!manual&&!automatic)break;
-        const isClient=build.track==='client';
-        const answer=await showMessage({type:'info',title:t.title,message:`${isClient?t.client:t.server}: ${t.available}`,detail:`${t.current}: ${build.version}\n${t.next}: ${update.version} (${update.commit})${build.folder?'\n'+build.folder:''}\n\n${isClient?t.download:t.serverDetail}`,buttons:[t.stay,t.update],defaultId:0,cancelId:0,noLink:true,checkboxLabel:t.disable,checkboxChecked:!automatic});
+        const isClient=build.track==='client'||build.track==='rust-pilot';
+        const answer=await showMessage({type:'info',title:t.title,message:`${pilot?'CastLink Rust Media Pilot':isClient?t.client:t.server}: ${t.available}`,detail:`${t.current}: ${build.version}\n${t.next}: ${update.version} (${update.commit})${build.folder?'\n'+build.folder:''}\n\n${isClient?t.download:t.serverDetail}`,buttons:[t.stay,t.update],defaultId:0,cancelId:0,noLink:true,checkboxLabel:t.disable,checkboxChecked:!automatic});
         setAutomatic(!answer.checkboxChecked);if(answer.response!==1)continue;actionAttempted=true;
         if(!isClient){await updateServer(build);continue;}
         artifact=await download(update);

@@ -286,3 +286,17 @@ test('Rust pilot offers native device diagnostics and explicit local recovery wi
   assert.equal(stable.windows[0].menu.some(x=>x.label==='Диагностика устройств'),false);
  }finally{stable.cleanup();}
 });
+
+test('only installed Rust pilot enables its update channel, never registers stable protocols or server setup',async()=>{
+ const buildInfo={vmixPilotBuild:true,rustMedia:true,track:'rust-pilot',updateChecks:true,manualUpdate:true,version:'1.0.5-vmix.3.rust.3'};
+ for(const portable of [false,true]){
+  const state=runtime({ready:true,packaged:true,platform:'win32',buildInfo,env:portable?{PORTABLE_EXECUTABLE_FILE:'pilot.exe'}:{}});
+  try{await tick();await tick();const launcher=state.windows[0];const event={sender:launcher.webContents,senderFrame:launcher.webContents.mainFrame};
+   const settings=state.ipcMain.handlers['castlink:settings'](event);assert.equal(settings.updateChecks,!portable);
+   assert.equal(state.app.protocols.length,0);assert.equal(state.updateCalls.length,portable?0:1);
+   assert.throws(()=>state.ipcMain.handlers['castlink:setup'](event,{action:'update'}),/disabled/);
+   if(portable)assert.throws(()=>state.ipcMain.handlers['castlink:updates'](event,'ru'),/disabled/);
+   else{await state.ipcMain.handlers['castlink:updates'](event,'ru');assert.equal(state.updateCalls.length,2);}
+  }finally{state.cleanup();}
+ }
+});

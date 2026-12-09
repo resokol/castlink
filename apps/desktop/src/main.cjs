@@ -19,6 +19,8 @@ const pptxTestBuild=presenterBuild||process.argv.includes('--pptx-test-build')||
 const vmixPilotBuild=buildInfo.vmixPilotBuild===true;
 const rustMediaBuild=vmixPilotBuild&&buildInfo.rustMedia===true;
 const managedRelease=!pptxTestBuild&&!vmixPilotBuild;
+const rustUpdatesEnabled=app.isPackaged&&rustMediaBuild&&buildInfo.track==='rust-pilot'&&buildInfo.updateChecks===true&&buildInfo.manualUpdate===true&&!process.env.PORTABLE_EXECUTABLE_FILE;
+const updatesEnabled=managedRelease||rustUpdatesEnabled;
 const allowLoopback=!app.isPackaged||pptxTestBuild&&!presenterBuild;
 const remotePcQaMode=remoteHelperMode&&pptxTestBuild&&!presenterBuild&&process.argv.includes('--remote-pc-allow-loopback-test');
 const applicationName=remoteHelperMode?(remotePcQaMode?'CastLink Remote PC Test':'CastLink Remote PC Helper'):presenterBuild?(presentationHelperMode?'CastLink Client Preview Presenter':'CastLink Client Preview'):presentationHelperMode?'CastLink Presentation Helper':pptxTestBuild?'CastLink PPTX Test':vmixPilotBuild?(rustMediaBuild?'CastLink Rust Media Pilot':'CastLink vMix Pilot'):'CastLink Client';
@@ -156,11 +158,11 @@ function configureMenu() {
   const t=labels();
   Menu.setApplicationMenu(null);
   if(client&&!client.isDestroyed()){
-    client.setMenu(Menu.buildFromTemplate([interfaceReloadItem(client),...(rustMediaBuild?[deviceDiagnosticsItem(client)]:[])]));
+    client.setMenu(Menu.buildFromTemplate([interfaceReloadItem(client),...(rustMediaBuild?[deviceDiagnosticsItem(client)]:[]),...(rustUpdatesEnabled?[{label:require('./updates.cjs').TEXT[settings.locale].check,click:()=>updateController?.check({manual:true}).finally(configureMenu)}]:[])]));
     client.setAutoHideMenuBar?.(false);
     client.setMenuBarVisibility?.(true);
   }
-  const updateItems=!managedRelease?[]:[{label:require('./updates.cjs').TEXT[settings.locale].check,click:()=>updateController?.check({manual:true}).finally(configureMenu)},{label:require('./updates.cjs').TEXT[settings.locale].automatic,type:'checkbox',checked:updateController?.automatic()!==false,click:item=>updateController?.setAutomatic(item.checked)},{type:'separator'}];
+  const updateItems=!updatesEnabled?[]:[{label:require('./updates.cjs').TEXT[settings.locale].check,click:()=>updateController?.check({manual:true}).finally(configureMenu)},{label:require('./updates.cjs').TEXT[settings.locale].automatic,type:'checkbox',checked:updateController?.automatic()!==false,click:item=>updateController?.setAutomatic(item.checked)},{type:'separator'}];
   const vmixItems=vmixController?[{label:{ru:'Выходы для vMix…',en:'vMix outputs…','zh-CN':'vMix 输出…'}[settings.locale],click:openVmixFromMenu},{type:'separator'}]:[];
   const crashItems = process.platform === 'win32'
     ? [require('./crash-reports.cjs').menuItem({ app, dialog, shell, locale: settings.locale })]
@@ -170,16 +172,16 @@ function configureMenu() {
 function createUpdates() {
   const updates=require('./updates.cjs');
   let current={track:'client',version:app.isPackaged?app.getVersion():require('../../../package.json').version};
-  try{const info=JSON.parse(fs.readFileSync(path.join(__dirname,'../build-info.json'),'utf8'));if(info.track==='client')current=info;}catch{}
+  try{const info=JSON.parse(fs.readFileSync(path.join(__dirname,'../build-info.json'),'utf8'));if(info.track==='client'||rustUpdatesEnabled&&info.track==='rust-pilot')current=info;}catch{}
   const roots=['D:\\CastLink',path.join(require('node:os').homedir(),'CastLink')];
   const downloads=path.join(app.getPath('userData'),'update-downloads');updates.cleanupDownloads(downloads);
   return updates.createUpdateController({userData:app.getPath('userData'),current,getLocale:()=>settings.locale,
-    launchPersistent:require('./persistent-updater.cjs').launchPersistentUpdater,
-    getServers:()=>updates.discoverServerBuilds({roots,indexPath:path.join(process.env.LOCALAPPDATA||path.join(require('node:os').homedir(),'AppData','Local'),'CastLink','managed-servers.json')}),
+    launchPersistent:rustUpdatesEnabled?undefined:require('./persistent-updater.cjs').launchPersistentUpdater,
+    getServers:()=>rustUpdatesEnabled?[]:updates.discoverServerBuilds({roots,indexPath:path.join(process.env.LOCALAPPDATA||path.join(require('node:os').homedir(),'AppData','Local'),'CastLink','managed-servers.json')}),
     showMessage:options=>{const owner=client||launcher;return owner&&!owner.isDestroyed()?dialog.showMessageBox(owner,options):dialog.showMessageBox(options);},
     updateServer:build=>setupController.launch('update',settings.locale,build.folder),
     download:info=>updates.downloadInstaller(info,{directory:downloads}),
-    install:file=>updates.launchInstaller(file,{onStarted:()=>{quitting=true;app.quit();}}),
+    install:async file=>{if(rustUpdatesEnabled)await Promise.all([vmixController?.reset(),directNdiController?.reset()]);return updates.launchInstaller(file,{onStarted:()=>{quitting=true;app.quit();}});},
   });
 }
 function stopProcessAudio(id) {
@@ -337,9 +339,9 @@ else {
   app.whenReady().then(()=>{
     if(managedRelease)setupController=require('./setup.cjs').createSetupAdapter({resourcesPath:resourcesRoot()});
     try {const stored=JSON.parse(fs.readFileSync(path.join(app.getPath('userData'),'servers.json'),'utf8'));settings=settingsForDisk(parseServerInput(stored.serverOrigin,allowLoopback),stored.reserveOrigins,stored.locale);}catch{}
-    if(managedRelease)updateController=createUpdates();
-    ipcMain.handle('castlink:updates',(event,locale)=>{if(!managedRelease)throw Error('Updates disabled in this build');if(!isLocal(event,launcher,'start.html')||locale!==undefined&&!['ru','en','zh-CN'].includes(locale))throw Error('Denied');return updateController.check({manual:true,locale}).finally(configureMenu);});
-    ipcMain.handle('castlink:settings',event=>{if(!isLocal(event,launcher,'start.html'))throw Error('Denied');return {...settings,vmixPilotBuild,version:app.isPackaged?app.getVersion():require('../../../package.json').version};});
+    if(updatesEnabled)updateController=createUpdates();
+    ipcMain.handle('castlink:updates',(event,locale)=>{if(!updatesEnabled)throw Error('Updates disabled in this build');if(!isLocal(event,launcher,'start.html')||locale!==undefined&&!['ru','en','zh-CN'].includes(locale))throw Error('Denied');return updateController.check({manual:true,locale}).finally(configureMenu);});
+    ipcMain.handle('castlink:settings',event=>{if(!isLocal(event,launcher,'start.html'))throw Error('Denied');return {...settings,vmixPilotBuild,updateChecks:updatesEnabled,version:app.isPackaged?app.getVersion():require('../../../package.json').version};});
     ipcMain.handle('castlink:setup',(event,value)=>{if(!managedRelease)throw Error('Server setup disabled in this build');if(!isLocal(event,launcher,'start.html')||!value||Object.keys(value).some(key=>!['action','locale'].includes(key)))throw Error('Denied');return setupController.launch(value.action,value.locale);});
     ipcMain.handle('castlink:connect',(event,value)=>{if(!isLocal(event,launcher,'start.html'))throw Error('Denied');return connect(value);});
     const clientEvent=event=>require('./ipc-policy.cjs').isClientEvent(event,client,trustedOrigins);
@@ -353,7 +355,7 @@ else {
     ipcMain.handle('castlink:capture-choose',(event,value)=>{if(!isLocal(event,picker,'capture-picker.html'))throw Error('Denied');const id=typeof value==='string'?value:value?.id;const source=pendingSources.find(s=>s.id===id);const audio=!!source&&typeof value==='object'&&value?.audio===true;if(audio&&(!audioRequested||!/^window:[1-9][0-9]*:0$/.test(id)))throw Error('Choose PowerPoint window for audio');finishPicker?.(source?{source,audio}:null);});
     configureMenu();showLauncher();readyForInvitations=true;
     if(pendingInvitation){const invitation=pendingInvitation;pendingInvitation=undefined;receiveInvitation(invitation);}
-    if(app.isPackaged&&managedRelease)void updateController.check().finally(configureMenu);
+    if(app.isPackaged&&updatesEnabled)void updateController.check().finally(configureMenu);
   });
   app.on('before-quit',event=>{
     if(client&&!client.isDestroyed()&&!quitting){event.preventDefault();client.close();return;}
