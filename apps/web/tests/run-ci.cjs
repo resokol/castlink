@@ -94,6 +94,7 @@ const tests = [
   "guest-network-stats.cjs",
   "guest-uplink-stats.cjs",
   "guest-uplink-pipeline.cjs",
+  "media-stats-bounded.cjs",
   "guest-camera-effects.cjs",
   "guest-camera-blur-ui.cjs",
   "guest-camera-segmentation.cjs",

@@ -63,7 +63,15 @@ export function watchGuestDeviceRequests(room: Room, options: {
       }
     } finally { applying = false; if (!pending || pending.id === request.id) clear(); }
   };
-  const publishState = () => { expireSeen(); void report().catch(fail); };
+  // Device enumeration may stall inside the browser. Never enqueue another
+  // optional periodic snapshot behind an unresolved one; ACKs stay ordered.
+  let publishing = false;
+  const publishState = () => {
+    expireSeen();
+    if (stopped || publishing) return;
+    publishing = true;
+    void report().catch(fail).finally(() => { publishing = false; });
+  };
   const invalidate = () => { if (pending) clear(); };
   room.on(RoomEvent.DataReceived, onData).on(RoomEvent.Disconnected, invalidate).on(RoomEvent.Reconnecting, invalidate).on(RoomEvent.Connected, publishState).on(RoomEvent.Reconnected, publishState);
   const timer = setInterval(() => {

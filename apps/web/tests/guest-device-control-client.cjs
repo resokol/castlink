@@ -30,6 +30,14 @@ const send=(request,sender)=>room.emit(sdk.RoomEvent.DataReceived,bytes(request)
  let finishExpiredState;stateGate=new Promise(resolve=>finishExpiredState=resolve);send(command('ack-expires'));const expiredAck=watcher.respond(true);await settle();now+=60001;finishExpiredState();await expiredAck;
  assert.equal(reports.some(report=>report.requestId==='ack-expires'),false,'expired snapshot must never be ACKed');
  assert.ok(errors.includes('Запрос устройства уже устарел'),'expiry during ACK sampling must be visible to the caster');
+ // Seven thousand reporting ticks while device enumeration is stalled must
+ // not build a promise queue. After completion only the original report runs.
+ let unblock;stateGate=new Promise(resolve=>unblock=resolve);const before=reports.length;
+ watcher.report();await settle();
+ for(let i=0;i<7000;i++) watcher.report();
+ unblock();await settle();await settle();
+ assert.equal(reports.length-before,1,'optional reports coalesce instead of queuing behind a stalled browser');
+ watcher.report();await settle();assert.equal(reports.length-before,2,'periodic reporting resumes after enumeration');
  watcher.stop();assert.equal(timers.size,0);assert.equal(room.listenerCount(sdk.RoomEvent.DataReceived),0);
  console.log('PASS: explicit accept/decline only, spoof/replay/SID rejected, expiry/disconnect clear prompt, invalidated mutation retains lock until settled, no stale success ACK, ACK-sampling expiry visible, serialized fresh reports and lifecycle cleanup');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>Date.now=originalNow);
