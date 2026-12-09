@@ -11,6 +11,7 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
   url?.searchParams.set('client', randomUUID());
   const subscribed = new Set();
   const readers = new Map();
+  let videoRecovery = new WeakMap();
   const kinds = ['video', 'audio'];
   const sources = {
     camera: sdk.TrackSource.SOURCE_CAMERA, microphone: sdk.TrackSource.SOURCE_MICROPHONE,
@@ -77,6 +78,13 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
         // Screen shares may intentionally emit no new frames in a static scene.
         if (kind !== 'video' || link.source !== 'camera' || !track || now() - previous.lastFrameAt < cameraStallMs) continue;
         publishState('connecting');
+        previous.received = false;
+        frames.clearVideo();
+        const attempts = videoRecovery.get(track) || 0;
+        // A sustained upstream outage must not recreate a native stream every
+        // eight seconds indefinitely. Leave the last reader alive to recover.
+        if (attempts >= 2) continue;
+        videoRecovery.set(track, attempts + 1);
       }
       detach(kind);
       if (!track) continue;
@@ -89,6 +97,7 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
             const { value, done } = await binding.reader.read();
             if (done || readers.get(kind) !== binding || abort.signal.aborted) break;
             binding.lastFrameAt = now(); binding.received = true;
+            if (kind === "video") videoRecovery.delete(track);
             if (kind === 'video') {
               const frame = value.frame.type === sdk.VideoBufferType.I420 ? value.frame : value.frame.convert(sdk.VideoBufferType.I420);
               const encodedAngle = [0, 90, 180, 270][value.rotation] || 0;
@@ -107,6 +116,7 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
 
   const clear = () => {
     expectsVideo = false;
+    videoRecovery = new WeakMap();
     for (const kind of kinds) detach(kind);
     subscribed.clear();
   };
@@ -141,7 +151,7 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
         clear();
         const previous = source;
         source = undefined;
-        if (previous?.isConnected) await previous.disconnect();
+        if (previous) await previous.disconnect().catch(() => {});
         roomName = room;
       }
       if (next.revision < revision) return;
@@ -157,8 +167,14 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
       if (error?.revoked) revoked = true;
       snapshot = undefined;
       if (!abort.signal.aborted) {
-        reconcile();
-        if (revoked && source?.isConnected) await source.disconnect().catch(() => {});
+        // The invalidated snapshot has already removed authorization to play.
+        // A native SDK can retain an unsubscribed receiver under the same SID;
+        // discard only this output's room before the next authorized join.
+        const previous = source;
+        source = undefined;
+        clear();
+        publishAssignment(null);
+        if (previous) await previous.disconnect().catch(() => {});
         publishState(revoked ? 'revoked' : 'unavailable');
       }
     }

@@ -80,6 +80,23 @@ async function confirmExit() {
   return (await dialog.showMessageBox(client, {type:'question',message:t.close,detail:t.warning,buttons:[t.cancel,t.exit],cancelId:0,defaultId:0,noLink:true})).response===1;
 }
 
+// BrowserWindow.destroy() bypasses unload. Ask the current trusted studio
+// document to release its own fenced lease before destroying its renderer.
+// Older servers do not expose the hook; they retain the normal lease timeout.
+async function releaseStudioControl(window) {
+  if (!window || window.isDestroyed() || !window.webContents.executeJavaScript) return;
+  const url=window.webContents.mainFrame?.url;
+  if (!url || !canNavigate(url,trustedOrigins)) return;
+  let timer;
+  try {
+    await Promise.race([
+      window.webContents.executeJavaScript('typeof window.__castlinkReleaseStudioControl === "function" ? window.__castlinkReleaseStudioControl() : undefined'),
+      new Promise(resolve=>{timer=setTimeout(resolve,1800);}),
+    ]);
+  } catch { /* Unavailable renderer/server: the server lease expires normally. */ }
+  finally { clearTimeout(timer); }
+}
+
 const interfaceReloadText=()=>({
   ru:{label:'Обновить интерфейс',question:'Обновить интерфейс CastLink?',detail:'Страница перезагрузится. Камера, микрофон, демонстрация и нативные выходы могут прерваться. Сервер не перезапускается.',action:'Обновить'},
   en:{label:'Reload interface',question:'Reload the CastLink interface?',detail:'The page will reload. Camera, microphone, screen sharing and native outputs may be interrupted. The server will not restart.',action:'Reload'},
@@ -167,7 +184,7 @@ function configureMenu() {
   const crashItems = process.platform === 'win32'
     ? [require('./crash-reports.cjs').menuItem({ app, dialog, shell, locale: settings.locale })]
     : [];
-  applicationMenu=Menu.buildFromTemplate([interfaceReloadItem(),...(rustMediaBuild?[deviceDiagnosticsItem()]:[]),{type:'separator'},...vmixItems,...updateItems,...crashItems,{label:t.change,click:async()=>{if(await confirmExit()){await Promise.all([vmixController?.reset(), directNdiController?.reset()]);showLauncher();captureDispose?.();stopController?.dispose();slideController?.dispose();client?.destroy();client=undefined;permissionPolicy?.reset();trustedOrigins.clear();configureMenu();}}},{type:'separator'},{label:t.exit,click:()=>app.quit()}]);
+  applicationMenu=Menu.buildFromTemplate([interfaceReloadItem(),...(rustMediaBuild?[deviceDiagnosticsItem()]:[]),{type:'separator'},...vmixItems,...updateItems,...crashItems,{label:t.change,click:async()=>{if(await confirmExit()){await Promise.all([vmixController?.reset(), directNdiController?.reset()]);await releaseStudioControl(client);showLauncher();captureDispose?.();stopController?.dispose();slideController?.dispose();client?.destroy();client=undefined;permissionPolicy?.reset();trustedOrigins.clear();configureMenu();}}},{type:'separator'},{label:t.exit,click:()=>app.quit()}]);
 }
 function createUpdates() {
   const updates=require('./updates.cjs');
@@ -261,7 +278,7 @@ async function connect(value) {
   const vmixPanel=vmixAvailable()?require('./vmix-output-panel.cjs').createVmixOutputPanel({client:own,ipcMain,BrowserWindow,utilityProcess,dialog,
     preferences,isLocal,protectLocal,ui,trustedOrigins,resourcesPath:resourcesRoot(),rustExecutable:rustMediaExecutable(),profile:path.join(app.getPath('userData'),'vmix-outputs.json'),getLocale:()=>settings.locale}):undefined;
   vmixController=vmixPanel;
-  const directNdi=vmixAvailable()?require('./vmix-direct-controller.cjs').createDirectNdiController({client:own,ipcMain,utilityProcess,trustedOrigins}):undefined;
+  const directNdi=vmixAvailable()?require('./vmix-direct-controller.cjs').createDirectNdiController({client:own,ipcMain,utilityProcess,trustedOrigins,onMetrics:require('./vmix-output-health-log.cjs').createOutputHealthLog(app.getPath('userData'))}):undefined;
   directNdiController=directNdi;
   own.webContents.setWindowOpenHandler(({url})=>{try{const parsed=new URL(url);if(['https:','http:','mailto:'].includes(parsed.protocol))shell.openExternal(url).catch(()=>{});else if(isRemoteLaunch(url)){require('./remote-pc-protocol.cjs').parseRemoteLaunch(url);shell.openExternal(url).catch(()=>{});}else if(presenterBuild&&isPresenterLaunch(url)){require('./presenter-protocol.cjs').parsePresenterLaunch(url);shell.openExternal(url).catch(()=>{});}}catch{}return {action:'deny'};});
   own.webContents.on('will-navigate',(event,url)=>{if(!canNavigate(url,trustedOrigins)){event.preventDefault();dialog.showMessageBox(own,{type:'warning',message:labels().error,detail:'Untrusted server origin'});}});
@@ -274,7 +291,7 @@ async function connect(value) {
   own.webContents.on('render-process-gone',()=>{if(!vmixPanel?.isRustRunning?.())void vmixPanel?.reset();directNdi?.reset();});
   own.once('closed',()=>{void directNdi?.dispose().finally(()=>{if(directNdiController===directNdi)directNdiController=undefined;});void vmixPanel?.dispose().finally(()=>{if(vmixController===vmixPanel)vmixController=undefined;});});
   let confirming=false;
-  own.on('close',event=>{if(quitting)return;event.preventDefault();if(confirming)return;confirming=true;confirmExit().then(async allowed=>{if(allowed){quitting=true;await Promise.all([vmixPanel?.reset(),directNdi?.reset()]);own.destroy();app.quit();}}).finally(()=>confirming=false);});
+  own.on('close',event=>{if(quitting)return;event.preventDefault();if(confirming)return;confirming=true;confirmExit().then(async allowed=>{if(allowed){quitting=true;await Promise.all([vmixPanel?.reset(),directNdi?.reset()]);await releaseStudioControl(own);own.destroy();app.quit();}}).finally(()=>confirming=false);});
   own.on('closed',()=>{dismissPicker();void remoteControlController?.releaseCapture();pendingDisplay=selectedDisplay=sharedDisplay=undefined;stopProcessAudio();powerPointController?.dispose();remoteControlController?.dispose();remoteControlController=undefined;captureDispose?.();stopController?.dispose();slideController?.dispose();permissionPolicy?.reset();if(client===own)client=undefined;});
   configureMenu();
   try {
@@ -302,6 +319,7 @@ function receiveInvitation(input) {
       focusApplication();
       if(!await confirmExit())return;
       await Promise.all([vmixController?.reset(), directNdiController?.reset()]);
+      await releaseStudioControl(client);
       showLauncher();
       client.destroy();
     }

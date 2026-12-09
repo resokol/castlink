@@ -4,7 +4,7 @@ const path = require('node:path');
 const { isClientEvent } = require('./ipc-policy.cjs');
 const { parseDirectLink } = require('./vmix-direct-source.cjs');
 
-function createDirectNdiController({ client, ipcMain, utilityProcess, trustedOrigins }) {
+function createDirectNdiController({ client, ipcMain, utilityProcess, trustedOrigins, onMetrics = () => {} }) {
   const outputs = new Map();
   const failures = new Map();
   let disposed = false;
@@ -40,6 +40,7 @@ function createDirectNdiController({ client, ipcMain, utilityProcess, trustedOri
     output.startup = setTimeout(() => { output.failure = 'error'; stop(link.key); }, 10000);
     worker.on('message', message => {
       if (outputs.get(link.key) !== output || output.state === 'stopping') return;
+      if (message?.metrics) { void onMetrics(link.key, output.state, message.metrics); return; }
       if (message?.started) { clearTimeout(output.startup); if (output.state === 'starting') output.state = 'connecting'; }
       if (['waiting', 'connecting', 'source', 'unavailable', 'restarting'].includes(message?.state)) output.state = message.state;
       if (message?.state === 'waiting' && !output.absent) output.absent = setTimeout(() => stop(link.key), 60000);

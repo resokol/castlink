@@ -19,7 +19,7 @@ function runtime(options={}){
     const file=localRequire.resolve('./native-presentation-desktop.cjs');
     vm.runInNewContext(fs.readFileSync(file,'utf8'),{module:presentation,require:name=>{const actual=localRequire(name);return name==='./powerpoint.cjs'?{...actual,createPowerPointController:value=>actual.createPowerPointController({...value,execFile:options.presentationExec})}:actual;},__dirname:path.dirname(file)},{filename:file});
   }
-  vm.runInNewContext(fs.readFileSync(filename,'utf8')+'\nmodule.exports={connect,chooseSource,dismissPicker};',{require:name=>name==='electron'?electron:name==='node:fs'&&options.buildInfo?{...fs,readFileSync:(file,...args)=>String(file).endsWith('build-info.json')?JSON.stringify(options.buildInfo):fs.readFileSync(file,...args)}:name==='./vmix-output-panel.cjs'&&options.vmixAdapter?{createVmixOutputPanel:()=>options.vmixAdapter}:name==='./native-presentation-desktop.cjs'&&options.presentationExec?presentation.exports:name==='./remote-pc-helper.cjs'?{runRemotePcHelper:value=>{app.remoteOptions=value;}}:name==='./updates.cjs'?{...localRequire(name),createUpdateController:()=>updateAdapter}:localRequire(name),module,__dirname:path.dirname(filename),process:runtimeProcess,console,URL},{filename});
+  vm.runInNewContext(fs.readFileSync(filename,'utf8')+'\nmodule.exports={connect,chooseSource,dismissPicker};',{require:name=>name==='electron'?electron:name==='node:fs'&&options.buildInfo?{...fs,readFileSync:(file,...args)=>String(file).endsWith('build-info.json')?JSON.stringify(options.buildInfo):fs.readFileSync(file,...args)}:name==='./vmix-output-panel.cjs'&&options.vmixAdapter?{createVmixOutputPanel:()=>options.vmixAdapter}:name==='./native-presentation-desktop.cjs'&&options.presentationExec?presentation.exports:name==='./remote-pc-helper.cjs'?{runRemotePcHelper:value=>{app.remoteOptions=value;}}:name==='./updates.cjs'?{...localRequire(name),createUpdateController:()=>updateAdapter}:localRequire(name),module,__dirname:path.dirname(filename),process:runtimeProcess,console,URL,setTimeout,clearTimeout},{filename});
   return {api:module.exports,windows,opened,crashStarts,folders,menus,ses,app,prompts,updateCalls,ipcMain,nativeTheme:electron.nativeTheme,resolveSources:value=>resolveSources(value),cleanup:()=>fs.rmSync(temporary,{recursive:true,force:true})};
 }
 test('actual popup handler opens trusted output links externally without native privileges',async()=>{
@@ -299,4 +299,17 @@ test('only installed Rust pilot enables its update channel, never registers stab
    else{await state.ipcMain.handlers['castlink:updates'](event,'ru');assert.equal(state.updateCalls.length,2);}
   }finally{state.cleanup();}
  }
+});
+
+test('confirmed desktop close releases the studio lease before destroying the window',async()=>{
+ const state=runtime({response:1});
+ try{
+  await state.api.connect({input:'https://studio.example/studio?room=TEST',reserves:[],locale:'ru'});
+  const client=state.windows[0],steps=[];
+  client.webContents.executeJavaScript=async script=>{assert.match(script,/__castlinkReleaseStudioControl/);steps.push('release');};
+  const destroy=client.destroy.bind(client);client.destroy=()=>{steps.push('destroy');destroy();};
+  client.emit('close',{preventDefault(){}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(steps,['release','destroy']);
+ }finally{state.cleanup();}
 });

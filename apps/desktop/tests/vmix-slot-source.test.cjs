@@ -85,3 +85,25 @@ test('healthy audio cannot mask a stalled camera, local video reader recovers wi
     assert.equal(states.at(-1),'source');assert.equal(received,2);assert.equal(subscriptions,2,'no re-subscribe or media publication change');
   } finally {await source.stop();}
 });
+
+test('transient snapshot failure cannot reuse stale native subscriptions; only this output reconnects',async()=>{
+ let rooms=[], streams=[], snapshotFailure=false, state;
+ const track={};
+ const pub={track,source:1,setSubscribed(){}};
+ const p={identity:'a',sid:'PA_a',metadata:JSON.stringify({role:'guest',admissionId:'a',admissionGeneration:1}),trackPublications:new Map([['video',pub]])};
+ const snapshot={revision:1,phase:'assigned',source:'camera',target:{identity:'a',participantSid:'PA_a',sessionId:'a',generation:1}};
+ class Room extends EventEmitter{
+   constructor(){super();rooms.push(this);this.remoteParticipants=new Map([['a',p]]);}
+   async connect(){this.isConnected=true;}async disconnect(){this.isConnected=false;}
+ }
+ const sdk={Room,RoomEvent:{},TrackSource:{SOURCE_CAMERA:1,SOURCE_MICROPHONE:2,SOURCE_SCREENSHARE:3,SOURCE_SCREENSHARE_AUDIO:4},VideoBufferType:{I420:5},
+   VideoStream:class{constructor(){return new ReadableStream({start(c){streams.push(c);}});}}};
+ const source=createSlotSource({sdk,link:{source:'camera',livekitUrl:'wss://example.test'},requestSnapshot:async()=>{if(snapshotFailure)throw Error('temporary HTTP error');return{snapshot,token:'fixture',room:'scene'};},
+   frames:{clearVideo(){},clearAudio(){},video(){},audio(){}},onState:s=>state=s});
+ try{
+  await source.refresh();assert.equal(rooms.length,1);
+  snapshotFailure=true;await source.refresh();assert.equal(state,'unavailable');assert.equal(rooms[0].isConnected,false,'invalidated snapshot closes the old peer');
+  snapshotFailure=false;await source.refresh();assert.equal(rooms.length,2,'recovery uses a fresh peer, not old unsubscribed receiver');
+  streams.at(-1).enqueue({frame:{type:5,data:Buffer.alloc(6)}});await delay();assert.equal(state,'source');
+ }finally{await source.stop();}
+});
