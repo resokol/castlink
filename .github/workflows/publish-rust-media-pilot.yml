@@ -7,7 +7,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: publish-rust-media-pilot-4ff58853243e
+  group: publish-rust-media-pilot-4e99f2072ba2
   cancel-in-progress: false
 jobs:
   publish:
@@ -20,36 +20,36 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: resokol/castlink
-      SOURCE: 4ff58853243eda18eefb9502e736c3b1b3e5be3c
-      TAG: rust-pilot-v1.0.5-vmix.3.rust.3-4ff58853243e
-      BUILD_RUN: '48378163474'
-      ARTIFACT: '16322758930'
+      SOURCE: 4e99f2072ba2461275e83b3c9f6a12e53a430175
+      TAG: rust-pilot-v1.0.5-vmix.3.rust.4-4e99f2072ba2
+      BUILD_RUN: '48401799094'
+      ARTIFACT: '16336380582'
     steps:
       - name: Verify successful source run and artifact
         run: |
           set -euo pipefail
-          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" | jq -e --arg sha "$SOURCE" '.conclusion=="success" and .head_sha==$sha and .head_branch=="desktop/rust-media"'
-          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT" | jq -e --arg sha "$SOURCE" --arg run "$BUILD_RUN" '.name==("CastLink-Rust-Pilot-"+$sha) and .expired==false and .workflow_run.id==($run|tonumber) and .digest=="sha256:031fb9d53ac902862925dd59fd6f3f9e4812ad64c950617bbd659dbfffc8d95d"'
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" | jq -e --arg sha "$SOURCE" '.conclusion=="success" and .head_sha==$sha and .head_branch=="desktop/rust-media-stability-17"'
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT" | jq -e --arg sha "$SOURCE" --arg run "$BUILD_RUN" '.name==("CastLink-Rust-Pilot-"+$sha) and .expired==false and .workflow_run.id==($run|tonumber) and .digest=="sha256:44f635985cc4a94b83a5763850164e4cf973fb00522969f74b384803bf95ea52"'
       - uses: actions/download-artifact@v8.0.2
         with:
           github-token: ${{ github.token }}
           repository: resokol/castlink
-          run-id: 48378163474
-          name: CastLink-Rust-Pilot-4ff58853243eda18eefb9502e736c3b1b3e5be3c
+          run-id: 48401799094
+          name: CastLink-Rust-Pilot-4e99f2072ba2461275e83b3c9f6a12e53a430175
           path: pilot
       - name: Publish only the verified experimental installer and portable
         working-directory: pilot
         run: |
           set -euo pipefail
-          exe=CastLink-Rust-Media-Pilot-1.0.5-vmix.3.rust.3-4ff58853243e-Windows-x64.exe
+          exe=CastLink-Rust-Media-Pilot-1.0.5-vmix.3.rust.4-4e99f2072ba2-Windows-x64.exe
           test "$(find . -type f | wc -l)" = 4
-          installer=CastLink-Rust-Media-Pilot-1.0.5-vmix.3.rust.3-4ff58853243e-setup.exe
+          installer=CastLink-Rust-Media-Pilot-1.0.5-vmix.3.rust.4-4e99f2072ba2-setup.exe
           test -f "$exe" && test -f "$installer"
-          jq -e --arg sha "$SOURCE" --arg tag "$TAG" '.tag==$tag and .sourceCommit==$sha and .version=="1.0.5-vmix.3.rust.3" and .track=="rust-pilot" and .rustMedia==true and .updateChecks==true and .manualUpdate==true and .protocolRegistration==false and .serverSetup==false' manifest.json
+          jq -e --arg sha "$SOURCE" --arg tag "$TAG" '.tag==$tag and .sourceCommit==$sha and .version=="1.0.5-vmix.3.rust.4" and .track=="rust-pilot" and .rustMedia==true and .updateChecks==true and .manualUpdate==true and .protocolRegistration==false and .serverSetup==false' manifest.json
           diff -u <(sha256sum "$exe" "$installer" manifest.json | sort) <(tr -d '\r' < SHA256SUMS | sort)
           if gh release view "$TAG" >/dev/null 2>&1; then echo "Release already exists; refusing overwrite"; exit 1; fi
           latest_before=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
-          gh release create "$TAG" "$exe" "$installer" manifest.json SHA256SUMS --draft --prerelease --latest=false --target "$SOURCE" --title 'CastLink Rust Media Pilot 1.0.5-vmix.3.rust.3' --notes 'Experimental Windows x64 setup and portable client. Setup installs separately and supports explicit verified updates in its own release channel. Portable remains manual. Separate profile; Node.js remains the default. Select Rust in native output settings. Includes independent microphone permission recovery and device diagnostics (test off air). NDI/SRT/OMT; Windows build and automated tests passed. Live vMix and long-duration broadcast tests are pending. This is not a stable update and does not install or update the server.'
+          gh release create "$TAG" "$exe" "$installer" manifest.json SHA256SUMS --draft --prerelease --latest=false --target "$SOURCE" --title 'CastLink Rust Media Pilot 1.0.5-vmix.3.rust.4' --notes 'Experimental Windows x64 setup and portable client. Setup installs separately and supports explicit verified updates in its own release channel. Portable remains manual. Separate profile; Node.js remains the default. Select Rust in native output settings. Includes graceful studio control release with compatible Node2.17 server, independent native output recipient recovery and bounded NDI diagnostics. NDI/SRT/OMT; Windows build and automated tests passed. Live vMix and long-duration broadcast tests are pending. This is not a stable update and does not install or update the server.'
           gh api "repos/$GH_REPO/releases?per_page=100" --paginate --jq '.[] | select(.tag_name==env.TAG)' > "$RUNNER_TEMP/release.json"
           test "$(jq -s length "$RUNNER_TEMP/release.json")" = 1
           for file in "$exe" "$installer" manifest.json SHA256SUMS; do
