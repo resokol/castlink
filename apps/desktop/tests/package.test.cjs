@@ -25,7 +25,7 @@ test('staging uses the independent client version and copies only explicit runti
     const manifest=JSON.parse(fs.readFileSync(path.join(dest,'package.json')));assert.equal(manifest.version,clientVersion);assert.equal(manifest.license,'MIT');assert.equal(manifest.devDependencies,undefined);
     assert.throws(()=>stagePackage(root,path.join(root,'invalid'),'a'.repeat(40),{rustMedia:true}),/isolated vMix pilot/);
     const pilot=stagePackage(root,path.join(root,'pilot'),'a'.repeat(40),{vmixOutputs:true,vmixPilotBuild:true,rustMedia:true});
-    assert.equal(pilot.version,clientVersion+'-vmix.3.rust.1');assert.equal(pilot.rustMedia,true);assert.equal(pilot.manualUpdate,false);assert.equal(pilot.protocolRegistration,false);assert.equal(result.rustMedia,undefined);
+    assert.equal(pilot.version,clientVersion+'-vmix.3.rust.2');assert.equal(pilot.rustMedia,true);assert.equal(pilot.manualUpdate,false);assert.equal(pilot.protocolRegistration,false);assert.equal(result.rustMedia,undefined);
     assert.equal(fs.readFileSync(path.join(dest,'src/main.cjs'),'utf8'),'runtime');assert.equal(fs.existsSync(path.join(dest,'.env')),false);assert.equal(fs.existsSync(path.join(dest,'ui/start.js.map')),false);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

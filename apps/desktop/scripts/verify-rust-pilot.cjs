@@ -8,7 +8,7 @@ function verifyPilot(directory,commit,probe=executable=>JSON.parse(execFileSync(
   assert.equal(manifest.track,'vmix-pilot');assert.equal(manifest.rustMedia,true);
   assert.equal(manifest.vmixPilotBuild,true);assert.equal(manifest.updateChecks,false);
   assert.equal(manifest.manualUpdate,false);assert.equal(manifest.protocolRegistration,false);
-  assert.equal(manifest.serverSetup,false);assert.match(manifest.version,/-vmix\.3\.rust\.1$/);
+  assert.equal(manifest.serverSetup,false);assert.match(manifest.version,/-vmix\.3\.rust\.2$/);
   const portable='CastLink-Rust-Media-Pilot-'+manifest.version+'-'+commit.slice(0,12)+'-Windows-x64.exe';
   const entries=fs.readFileSync(path.join(directory,'SHA256SUMS'),'utf8').trim().split(/\r?\n/);
   for(const name of [portable,'manifest.json']){

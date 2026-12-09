@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Menu, dialog, ipcMain, session, desktopCapturer, shell, globalShortcut, nativeTheme, screen, crashReporter, utilityProcess } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, session, desktopCapturer, shell, globalShortcut, nativeTheme, screen, crashReporter, utilityProcess, systemPreferences } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -99,6 +99,43 @@ function interfaceReloadItem(window) {
   return {label:interfaceReloadText().label,accelerator:'F5',click:()=>reloadInterface(window)};
 }
 
+const deviceDiagnosticText=()=>({
+  ru:{label:'Диагностика устройств',title:'Устройства CastLink',close:'Закрыть',test:'Восстановить доступ и проверить микрофон',warning:'Проверка кратковременно откроет микрофон локально, без передачи в комнату. Выполняйте вне эфира.',mic:'Микрофоны',speaker:'Выходы звука',camera:'Камеры',unnamed:'Без названия',consent:'Разрешения CastLink (микрофон / камера / звук)',os:'Разрешение Windows (микрофон / камера)',yes:'да',no:'нет',result:'Проверка микрофона',ok:'работает',unavailable:'Не удалось проверить устройства текущей страницы.',reload:'Обновить интерфейс'},
+  en:{label:'Device diagnostics',title:'CastLink devices',close:'Close',test:'Restore access and test microphone',warning:'The test briefly opens the microphone locally without sending it to the room. Run off air.',mic:'Microphones',speaker:'Audio outputs',camera:'Cameras',unnamed:'Unnamed',consent:'CastLink consent (microphone / camera / output)',os:'Windows permission (microphone / camera)',yes:'yes',no:'no',result:'Microphone test',ok:'working',unavailable:'Could not inspect devices on the current page.',reload:'Reload interface'},
+  'zh-CN':{label:'设备诊断',title:'CastLink 设备',close:'关闭',test:'恢复访问并测试麦克风',warning:'测试会短暂打开本地麦克风，不向房间发送音频。请在非直播状态执行。',mic:'麦克风',speaker:'音频输出',camera:'摄像头',unnamed:'未命名',consent:'CastLink 权限（麦克风 / 摄像头 / 输出）',os:'Windows 权限（麦克风 / 摄像头）',yes:'是',no:'否',result:'麦克风测试',ok:'正常',unavailable:'无法检查当前页面的设备。',reload:'刷新界面'},
+}[settings.locale]);
+let checkingDevices=false;
+async function diagnoseDevices(window=client){
+  if(checkingDevices||!window||window!==client||window.isDestroyed()||quitting)return;
+  checkingDevices=true;
+  const t=deviceDiagnosticText();
+  try{
+    const context=require('./device-diagnostics.cjs').inspectContext(window,permissionPolicy,trustedOrigins,systemPreferences);
+    const yn=value=>value?t.yes:t.no;
+    const report=(inventory,test)=>{
+      const p=context.consent();
+      return [
+        t.mic+': '+inventory.audioinput,t.speaker+': '+inventory.audiooutput,t.camera+': '+inventory.videoinput,t.unnamed+': '+inventory.unnamed,
+        t.consent+': '+[p.audio,p.video,p.speaker].map(yn).join(' / '),
+        t.os+': '+p.osMicrophone+' / '+p.osCamera,
+        inventory.error||'',test?t.result+': '+(test.ok?t.ok:test.error||'Error'):''
+      ].filter(Boolean).join('\n');
+    };
+    const before=await context.inventory();
+    const choice=await dialog.showMessageBox(window,{type:'info',message:t.title,detail:report(before)+'\n\n'+t.warning,buttons:[t.close,t.test],defaultId:0,cancelId:0,noLink:true});
+    if(choice.response!==1||!context.current()||quitting)return;
+    const result=await context.microphone();
+    if(!context.current()||quitting)return;
+    const after=await context.inventory();
+    const verified=result.ok&&after.audioinput>0;
+    const final=await dialog.showMessageBox(window,{type:verified?'info':'warning',message:t.title,detail:report(after,result),buttons:verified?[t.close,t.reload]:[t.close],defaultId:0,cancelId:0,noLink:true});
+    if(verified&&final.response===1&&context.current())await reloadInterface(window);
+  }catch{
+    if(window===client&&!window.isDestroyed()&&!quitting)await dialog.showMessageBox(window,{type:'warning',message:t.title,detail:t.unavailable});
+  }finally{checkingDevices=false;}
+}
+function deviceDiagnosticsItem(window){return {label:deviceDiagnosticText().label,click:()=>diagnoseDevices(window)};}
+
 async function openVmixFromMenu() {
   const title = { ru:'Выходы для vMix', en:'vMix outputs', 'zh-CN':'vMix 输出' }[settings.locale];
   try { await vmixController.openStudio(); }
@@ -119,7 +156,7 @@ function configureMenu() {
   const t=labels();
   Menu.setApplicationMenu(null);
   if(client&&!client.isDestroyed()){
-    client.setMenu(Menu.buildFromTemplate([interfaceReloadItem(client)]));
+    client.setMenu(Menu.buildFromTemplate([interfaceReloadItem(client),...(rustMediaBuild?[deviceDiagnosticsItem(client)]:[])]));
     client.setAutoHideMenuBar?.(false);
     client.setMenuBarVisibility?.(true);
   }
@@ -128,7 +165,7 @@ function configureMenu() {
   const crashItems = process.platform === 'win32'
     ? [require('./crash-reports.cjs').menuItem({ app, dialog, shell, locale: settings.locale })]
     : [];
-  applicationMenu=Menu.buildFromTemplate([interfaceReloadItem(),{type:'separator'},...vmixItems,...updateItems,...crashItems,{label:t.change,click:async()=>{if(await confirmExit()){await Promise.all([vmixController?.reset(), directNdiController?.reset()]);showLauncher();captureDispose?.();stopController?.dispose();slideController?.dispose();client?.destroy();client=undefined;permissionPolicy?.reset();trustedOrigins.clear();configureMenu();}}},{type:'separator'},{label:t.exit,click:()=>app.quit()}]);
+  applicationMenu=Menu.buildFromTemplate([interfaceReloadItem(),...(rustMediaBuild?[deviceDiagnosticsItem()]:[]),{type:'separator'},...vmixItems,...updateItems,...crashItems,{label:t.change,click:async()=>{if(await confirmExit()){await Promise.all([vmixController?.reset(), directNdiController?.reset()]);showLauncher();captureDispose?.();stopController?.dispose();slideController?.dispose();client?.destroy();client=undefined;permissionPolicy?.reset();trustedOrigins.clear();configureMenu();}}},{type:'separator'},{label:t.exit,click:()=>app.quit()}]);
 }
 function createUpdates() {
   const updates=require('./updates.cjs');

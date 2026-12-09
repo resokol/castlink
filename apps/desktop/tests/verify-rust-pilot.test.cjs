@@ -5,7 +5,7 @@ const {verifyPilot}=require('../scripts/verify-rust-pilot.cjs');
 test('Rust pilot manifest, checksum and staged native worker are independently verified',t=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rust-pilot-verify-'));
   t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
-  const sourceCommit='a'.repeat(40),version='1.0.0-vmix.3.rust.1';
+  const sourceCommit='a'.repeat(40),version='1.0.0-vmix.3.rust.2';
   const manifest={sourceCommit,version,track:'vmix-pilot',rustMedia:true,vmixPilotBuild:true,updateChecks:false,manualUpdate:false,protocolRegistration:false,serverSetup:false};
   const portable='CastLink-Rust-Media-Pilot-'+version+'-'+sourceCommit.slice(0,12)+'-Windows-x64.exe';
   const binary=path.join(directory,'win-unpacked','resources','vmix','castlink-media-core.exe');

@@ -19,7 +19,7 @@ function runtime(options={}){
     const file=localRequire.resolve('./native-presentation-desktop.cjs');
     vm.runInNewContext(fs.readFileSync(file,'utf8'),{module:presentation,require:name=>{const actual=localRequire(name);return name==='./powerpoint.cjs'?{...actual,createPowerPointController:value=>actual.createPowerPointController({...value,execFile:options.presentationExec})}:actual;},__dirname:path.dirname(file)},{filename:file});
   }
-  vm.runInNewContext(fs.readFileSync(filename,'utf8')+'\nmodule.exports={connect,chooseSource,dismissPicker};',{require:name=>name==='electron'?electron:name==='./vmix-output-panel.cjs'&&options.vmixAdapter?{createVmixOutputPanel:()=>options.vmixAdapter}:name==='./native-presentation-desktop.cjs'&&options.presentationExec?presentation.exports:name==='./remote-pc-helper.cjs'?{runRemotePcHelper:value=>{app.remoteOptions=value;}}:name==='./updates.cjs'?{...localRequire(name),createUpdateController:()=>updateAdapter}:localRequire(name),module,__dirname:path.dirname(filename),process:runtimeProcess,console,URL},{filename});
+  vm.runInNewContext(fs.readFileSync(filename,'utf8')+'\nmodule.exports={connect,chooseSource,dismissPicker};',{require:name=>name==='electron'?electron:name==='node:fs'&&options.buildInfo?{...fs,readFileSync:(file,...args)=>String(file).endsWith('build-info.json')?JSON.stringify(options.buildInfo):fs.readFileSync(file,...args)}:name==='./vmix-output-panel.cjs'&&options.vmixAdapter?{createVmixOutputPanel:()=>options.vmixAdapter}:name==='./native-presentation-desktop.cjs'&&options.presentationExec?presentation.exports:name==='./remote-pc-helper.cjs'?{runRemotePcHelper:value=>{app.remoteOptions=value;}}:name==='./updates.cjs'?{...localRequire(name),createUpdateController:()=>updateAdapter}:localRequire(name),module,__dirname:path.dirname(filename),process:runtimeProcess,console,URL},{filename});
   return {api:module.exports,windows,opened,crashStarts,folders,menus,ses,app,prompts,updateCalls,ipcMain,nativeTheme:electron.nativeTheme,resolveSources:value=>resolveSources(value),cleanup:()=>fs.rmSync(temporary,{recursive:true,force:true})};
 }
 test('actual popup handler opens trusted output links externally without native privileges',async()=>{
@@ -267,4 +267,22 @@ test('main renderer reload and crash retain Rust slots only in the same room',as
     client.webContents.emit('did-navigate-in-page',{},'https://studio.example/studio?room=OTHER',true);
     assert.equal(resets,2);
   }finally{state.cleanup();}
+});
+
+test('Rust pilot offers native device diagnostics and explicit local recovery without server change',async()=>{
+ const state=runtime({platform:'win32',packaged:true,response:1,buildInfo:{vmixPilotBuild:true,rustMedia:true}});
+ try{
+  await state.api.connect({input:'https://studio.example/studio?room=TEST',reserves:[],locale:'ru'});
+  const client=state.windows[0],scripts=[];
+  client.webContents.mainFrame.executeJavaScript=async script=>{scripts.push(script);return script.includes('enumerateDevices')?{audioinput:1,audiooutput:2,videoinput:3,unnamed:0,speakerSelection:true,error:null}:{ok:true,error:null};};
+  const item=client.menu.find(x=>x.label==='Диагностика устройств');
+  assert.ok(item);await item.click();
+  assert.equal(scripts.length,3);assert.equal(client.reloads,1);
+  assert.equal(client.webContents.mainFrame.url,'https://studio.example/studio?room=TEST');
+  assert.ok(state.prompts.some(p=>p[1]?.detail?.includes('Микрофоны: 1')));
+ }finally{state.cleanup();}
+ const stable=runtime({response:1});try{
+  await stable.api.connect({input:'https://studio.example',reserves:[],locale:'ru'});
+  assert.equal(stable.windows[0].menu.some(x=>x.label==='Диагностика устройств'),false);
+ }finally{stable.cleanup();}
 });
