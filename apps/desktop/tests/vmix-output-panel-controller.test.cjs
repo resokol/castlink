@@ -99,3 +99,57 @@ for (const [studioPath, room] of studioEntries) test('opens the studio route ' +
   assert.equal(invoke('initial', localEvent).running, false);
   if (networkDirectory) assert.equal(existsSync(networkDirectory), false);
 });
+
+test('opt-in Rust slots survive room reload and controller reopen but not scope changes',async t=>{
+  const origin='https://studio.example',roomUrl=origin+'/studio?room=DEADLOCK&studioId=studio-default';
+  let current=roomUrl,fetches=0,offline=false,nodeStarts=0,rustStarts=0;
+  const handlers=new Map(),windows=[],workers=[];
+  const local={};
+  const slots=[{id:'slot-a',name:'Caster',cameraPath:'/output/slot/slot-a#access=private-camera',screenPath:'/output/slot/slot-a?source=screen#access=private-screen'}];
+  const contents={getURL:()=>current,session:{fetch:async()=>{fetches++;if(offline)throw Error('offline');return {ok:true,json:async()=>({slots,queue:[]})};}}};
+  const client={webContents:contents,isDestroyed:()=>false};
+  class Window extends EventEmitter{
+    constructor(){super();windows.push(this);this.webContents={send(){}};}
+    setMenu(){}loadFile(){return Promise.resolve();}show(){}focus(){}isDestroyed(){return this.destroyed;}destroy(){this.destroyed=true;this.emit('closed');}
+  }
+  function fakeWorker(){
+    const worker=new EventEmitter();
+    worker.postMessage=({action})=>action==='start'?worker.emit('message',{started:true}):worker.emit('exit');
+    worker.kill=()=>worker.emit('exit');
+    workers.push(worker);queueMicrotask(()=>worker.emit('spawn'));return worker;
+  }
+  const folder=mkdtempSync(path.join(tmpdir(),'castlink-rust-panel-'));
+  const executable=path.join(folder,'castlink-media-core.exe');
+  require('node:fs').writeFileSync(executable,'test fixture');
+  const profile=path.join(folder,'vmix.json');
+  const controller=createVmixOutputPanel({client,ipcMain:{handle:(n,h)=>handlers.set(n,h),removeHandler:n=>handlers.delete(n)},BrowserWindow:Window,
+    utilityProcess:{fork(){nodeStarts++;return fakeWorker();}},rustExecutable:executable,rustWorkerFactory:()=>{rustStarts++;return fakeWorker();},
+    preferences(){},isLocal:event=>event===local,protectLocal(){},ui:n=>n,profile,resourcesPath:folder,
+    trustedOrigins:new Set([origin]),getLocale:()=> 'ru',getNdiInterfaces:()=>[]});
+  t.after(async()=>{await controller.dispose();rmSync(folder,{recursive:true,force:true});});
+  const invoke=(name,body)=>handlers.get('castlink:vmix-'+name)(local,body);
+  await controller.openStudio();assert.equal(fetches,1);assert.equal(invoke('initial').rustAvailable,true);
+  const config={mode:'ndi',slots:[{id:'slot-a',source:'camera'}]};
+  assert.deepEqual(await invoke('start',{...config,engine:'rust'}),{ok:true});
+  assert.equal(rustStarts,1);assert.equal(nodeStarts,0);assert.equal(controller.isRustRunning(),true);
+  assert.equal(controller.canKeepForNavigation(roomUrl+'&refresh=1'),true);
+  assert.equal(controller.canKeepForNavigation(origin+'/?mode=studio&name=DEADLOCK'),true);
+  assert.equal(controller.canKeepForNavigation(origin+'/studio?room=OTHER'),false);
+  assert.equal(controller.canKeepForNavigation(origin+'/studio?room=DEADLOCK&studioId=studio-other'),false);
+  assert.equal(controller.canKeepForNavigation('https://other.example/studio?room=DEADLOCK'),false);
+  assert.equal(controller.canKeepForNavigation(origin+'/?mode=guest&name=DEADLOCK'),false);
+  workers[0].emit('message',{assignment:'Replacement'});
+  windows[0].destroy();offline=true;await controller.openStudio();
+  assert.equal(fetches,1,'reopening active output does not need the web renderer or server');
+  assert.equal(windows.length,2);assert.equal(rustStarts,1);
+  assert.equal(invoke('initial').assignments['slot-a'],'Replacement');
+  assert.equal(invoke('initial').engine,'rust');
+  assert.doesNotMatch(readFileSync(profile,'utf8'),/private-camera|private-screen|#access/);
+  await invoke('stop');assert.equal(controller.isRustRunning(),false);
+  assert.deepEqual(await invoke('start',config),{ok:true});
+  assert.equal(nodeStarts,1,'old engine remains default when not opted in');
+  assert.equal(controller.canKeepForNavigation(roomUrl),false);
+  await invoke('stop');
+  current=origin+'/studio?room=OTHER';
+  assert.deepEqual(await invoke('start',{...config,engine:'rust'}),{ok:false,error:'VMIX_RUST_UNAVAILABLE'});
+});

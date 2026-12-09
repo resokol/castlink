@@ -19,7 +19,7 @@ function runtime(options={}){
     const file=localRequire.resolve('./native-presentation-desktop.cjs');
     vm.runInNewContext(fs.readFileSync(file,'utf8'),{module:presentation,require:name=>{const actual=localRequire(name);return name==='./powerpoint.cjs'?{...actual,createPowerPointController:value=>actual.createPowerPointController({...value,execFile:options.presentationExec})}:actual;},__dirname:path.dirname(file)},{filename:file});
   }
-  vm.runInNewContext(fs.readFileSync(filename,'utf8')+'\nmodule.exports={connect,chooseSource,dismissPicker};',{require:name=>name==='electron'?electron:name==='./native-presentation-desktop.cjs'&&options.presentationExec?presentation.exports:name==='./remote-pc-helper.cjs'?{runRemotePcHelper:value=>{app.remoteOptions=value;}}:name==='./updates.cjs'?{...localRequire(name),createUpdateController:()=>updateAdapter}:localRequire(name),module,__dirname:path.dirname(filename),process:runtimeProcess,console,URL},{filename});
+  vm.runInNewContext(fs.readFileSync(filename,'utf8')+'\nmodule.exports={connect,chooseSource,dismissPicker};',{require:name=>name==='electron'?electron:name==='./vmix-output-panel.cjs'&&options.vmixAdapter?{createVmixOutputPanel:()=>options.vmixAdapter}:name==='./native-presentation-desktop.cjs'&&options.presentationExec?presentation.exports:name==='./remote-pc-helper.cjs'?{runRemotePcHelper:value=>{app.remoteOptions=value;}}:name==='./updates.cjs'?{...localRequire(name),createUpdateController:()=>updateAdapter}:localRequire(name),module,__dirname:path.dirname(filename),process:runtimeProcess,console,URL},{filename});
   return {api:module.exports,windows,opened,crashStarts,folders,menus,ses,app,prompts,updateCalls,ipcMain,nativeTheme:electron.nativeTheme,resolveSources:value=>resolveSources(value),cleanup:()=>fs.rmSync(temporary,{recursive:true,force:true})};
 }
 test('actual popup handler opens trusted output links externally without native privileges',async()=>{
@@ -245,4 +245,26 @@ test('native interface reload is available independently of the page and require
       assert.match(state.prompts.at(-1)[1].detail,/Сервер не перезапускается/);
     }finally{state.cleanup();}
   }
+});
+
+test('main renderer reload and crash retain Rust slots only in the same room',async()=>{
+  let resets=0;
+  const url='https://studio.example/studio?room=DEADLOCK';
+  const adapter={isRustRunning:()=>true,canKeepForNavigation:target=>target===url,reset:async()=>{resets++;},dispose:async()=>{}};
+  const state=runtime({platform:'win32',vmixAdapter:adapter,response:1});try{
+    await state.api.connect({input:url,reserves:[],locale:'ru'});
+    const client=state.windows[0];
+    client.webContents.emit('did-start-navigation',{},url,false,true);
+    client.webContents.emit('render-process-gone',{});
+    assert.equal(resets,0);
+    const item=client.menu.find(x=>x.label==='Обновить интерфейс');await item.click();
+    assert.equal(client.reloads,1);
+    assert.match(state.prompts.at(-1)[1].detail,/Rust-выходы текущей комнаты продолжат работу/);
+    client.webContents.emit('did-start-navigation',{},'https://studio.example/studio?room=OTHER',false,true);
+    assert.equal(resets,1);
+    client.webContents.emit('did-navigate-in-page',{},url,true);
+    assert.equal(resets,1);
+    client.webContents.emit('did-navigate-in-page',{},'https://studio.example/studio?room=OTHER',true);
+    assert.equal(resets,2);
+  }finally{state.cleanup();}
 });

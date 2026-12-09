@@ -11,11 +11,13 @@ async function main(){
   if(process.platform!=='win32')throw Error('Build the Windows client on Windows');
   const root=path.resolve(__dirname,'../../..'),desktop=path.resolve(__dirname,'..');
   const vmixPilotBuild=process.argv?.includes('--vmix-pilot')===true;
+  const rustMedia=process.argv?.includes('--rust-media')===true;
+  if(rustMedia&&!vmixPilotBuild)throw Error('Rust media must be packaged as an isolated vMix pilot');
   const commit=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
   if(execFileSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).trim())throw Error('Commit the candidate before packaging so source provenance is exact');
   const stage=fs.mkdtempSync(path.join(os.tmpdir(),'castlink-client-package-'));
   try{
-    const info=stagePackage(root,stage,commit,{vmixOutputs:true,vmixPilotBuild}),short=commit.slice(0,12),out=path.join(root,vmixPilotBuild?'artifacts/vmix-pilot':'artifacts/desktop',short);
+    const info=stagePackage(root,stage,commit,{vmixOutputs:true,vmixPilotBuild,rustMedia}),short=commit.slice(0,12),out=path.join(root,rustMedia?'artifacts/vmix-rust-pilot':vmixPilotBuild?'artifacts/vmix-pilot':'artifacts/desktop',short);
     const names=artifactNames(info.version,commit);
     const resources=path.join(stage,'resources');
     const nativeAudio=buildProcessAudio(root,path.join(resources,'process-audio','CastLink.ProcessAudio.exe'));
@@ -40,9 +42,17 @@ async function main(){
       }
       extraResources.push({from:modules,to:'vmix/node_modules',filter:['**/*','!.*','!**/.bin/**','!**/.pnpm/**']});
     }
+    if(rustMedia){
+      const crate=path.join(root,'apps/media-core-rust'),target='x86_64-pc-windows-msvc';
+      execFileSync('cargo',['build','--release','--locked','--features','desktop-worker','--target',target,'--target-dir',path.join(crate,'target')],{cwd:crate,stdio:'inherit'});
+      const binary=path.join(crate,'target',target,'release','castlink-media-core.exe');
+      const info=JSON.parse(execFileSync(binary,['--worker-info'],{encoding:'utf8',timeout:5000,windowsHide:true}));
+      if(info.protocol!==1||!['ndi','srt','omt'].every(mode=>info.modes?.includes(mode)))throw Error('Invalid Rust media worker build');
+      extraResources.push({from:binary,to:'vmix/castlink-media-core.exe'});
+    }
     const {build,Platform,Arch}=require('electron-builder');
-    const portableName=vmixPilotBuild?'CastLink-vMix-Pilot-'+info.version+'-'+short+'-Windows-x64.exe':names.unified;
-    const pilotOptions=vmixPilotBuild?{appId:'ru.castlink.client.vmix-pilot',productName:'CastLink vMix Pilot',protocols:[],publish:null}:{};
+    const portableName=vmixPilotBuild?(rustMedia?'CastLink-Rust-Media-Pilot-':'CastLink-vMix-Pilot-')+info.version+'-'+short+'-Windows-x64.exe':names.unified;
+    const pilotOptions=vmixPilotBuild?{appId:rustMedia?'ru.castlink.client.vmix-rust-pilot':'ru.castlink.client.vmix-pilot',productName:rustMedia?'CastLink Rust Media Pilot':'CastLink vMix Pilot',protocols:[],publish:null}:{};
     const files=await build({projectDir:desktop,config:{extends:path.join(desktop,'electron-builder.yml'),afterPack:path.join(__dirname,'windows-wer.cjs'),directories:{app:stage,output:out},electronVersion:info.electron,extraResources,portable:{artifactName:portableName,requestExecutionLevel:'user'},artifactName:names.portable,nsis:{artifactName:names.installer},...pilotOptions},targets:Platform.WINDOWS.createTarget(vmixPilotBuild?['portable']:['zip','nsis','portable'],Arch.x64)});
     const hashes=[];
     for(const file of files){if(!/\.(zip|exe)$/.test(file))continue;const bytes=fs.readFileSync(file);hashes.push(`${crypto.createHash('sha256').update(bytes).digest('hex')}  ${path.basename(file)}`);}

@@ -18,3 +18,8 @@
 .protocol-panel label:has(input:checked) span{color:var(--accent)}
 .protocol-panel:disabled label{cursor:default}
 @media(max-width:848px){#outputs{grid-template-columns:minmax(0,1fr);gap:12px}.protocol-panel{grid-template-columns:repeat(3,minmax(0,1fr))}.protocol-panel label{justify-content:center}}
+
+.engine-settings{display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);align-items:end;gap:10px 14px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
+.engine-settings label{display:grid;gap:4px}
+.engine-settings p{margin:0;font-size:12px;line-height:1.45}
+@media(max-width:620px){.engine-settings{grid-template-columns:minmax(0,1fr)}}

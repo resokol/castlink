@@ -26,6 +26,10 @@
           <div class="toolbar"><h2 id="outputs-title" data-copy="outputs">Выходы для vMix</h2><div class="actions"><button id="toggle" type="submit" class="primary" disabled data-copy="start">Запустить выходы</button></div></div>
           <p id="receiver-help" class="muted"></p>
           <fieldset id="configuration" disabled>
+            <div id="engine-settings" class="engine-settings" hidden>
+              <label><span data-copy="mediaEngine">Медиаядро</span><select id="media-engine" aria-describedby="engine-help"><option value="node" data-copy="engineStable">Проверенное (Node.js)</option><option value="rust" data-copy="engineRust">Rust (эксперимент)</option></select></label>
+              <p id="engine-help" class="muted" data-copy="engineHelp">Rust-выходы слотов продолжают работу при обновлении интерфейса текущей комнаты.</p>
+            </div>
             <div id="ndi-settings" class="ndi-settings" hidden>
               <label><span data-copy="ndiInterface">Сетевой интерфейс NDI</span><select id="ndi-interface" aria-describedby="ndi-interface-help"></select></label>
               <button id="refresh-interfaces" type="button" data-copy="refreshInterfaces">Обновить интерфейсы</button>

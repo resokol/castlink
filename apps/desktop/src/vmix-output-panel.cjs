@@ -7,6 +7,7 @@ const { listNdiInterfaces, createNdiWorkerEnvironment } = require('./vmix-ndi-ne
 const { parseSlotLink } = require('./vmix-slot-tracks.cjs');
 const { isClientEvent } = require('./ipc-policy.cjs');
 const { sanitizeOutputMetrics } = require('./vmix-output-metrics.cjs');
+const { createRustVmixWorker } = require('./vmix-rust-worker.cjs');
 
 const messages = ['waiting', 'connecting', 'source', 'unavailable', 'revoked', 'restarting', 'error'];
 
@@ -24,8 +25,18 @@ function validateSlots(input, origin) {
   return slots;
 }
 
+function studioScope(raw) {
+  try {
+    const url=new URL(raw);
+    const room=url.pathname==='/'&&url.searchParams.get('mode')==='studio'?url.searchParams.get('name'):
+      /^\/studio\/?$/u.test(url.pathname)?url.searchParams.get('room'):null;
+    if(!room)return null;
+    return JSON.stringify([url.origin,url.searchParams.get('studioId')||'studio-default',room]);
+  } catch { return null; }
+}
 function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess, dialog, preferences, ui,
-  isLocal, protectLocal, resourcesPath, trustedOrigins, getLocale, profile, getNdiInterfaces = listNdiInterfaces }) {
+  isLocal, protectLocal, resourcesPath, trustedOrigins, getLocale, profile, getNdiInterfaces = listNdiInterfaces,
+  rustExecutable, rustWorkerFactory=createRustVmixWorker }) {
   const handlers = [];
   const workers = new Map();
   let localSettings = {};
@@ -38,9 +49,11 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
     const file = localSettings.paths?.[mode];
     if (typeof file === 'string' && path.isAbsolute(file) && fs.existsSync(file)) paths[mode] = file;
   }
-  let panel, descriptors = [], origin, savedConfig, power = false, stopping, disposed = false;
+  let panel, descriptors = [], origin, roomScope, savedConfig, power = false, stopping, disposed = false, engine='node';
+  let rustAvailable=false;
+  try {rustAvailable=typeof rustExecutable==='string'&&path.isAbsolute(rustExecutable)&&!!fs.statSync(rustExecutable,{throwIfNoEntry:false})?.isFile();}catch{}
   let statuses = {}, assignments = {}, metrics = {};
-  function status() { return { running: power || Boolean(stopping), statuses: { ...statuses }, assignments: { ...assignments }, metrics: { ...metrics } }; }
+  function status() { return { running: power || Boolean(stopping), engine, statuses: { ...statuses }, assignments: { ...assignments }, metrics: { ...metrics } }; }
   function save() {
     if (!profile) return;
     try {
@@ -87,11 +100,14 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
 
   function openPanel(entries, requestedOrigin) {
     const requested = validateSlots(entries, requestedOrigin);
-    if (stopping || (power && (requestedOrigin !== origin || !requested.some(slot => workers.has(slot.id))))) throw new Error('VMIX_BUSY');
+    const requestedScope=studioScope(client.webContents.getURL?.());
+    if (stopping || (power && (requestedOrigin !== origin ||
+      (engine==='rust'?requestedScope!==roomScope:!requested.some(slot => workers.has(slot.id)))))) throw new Error('VMIX_BUSY');
     if (panel && !panel.isDestroyed()) { panel.show(); panel.focus(); return; }
     if (!power) {
       descriptors = requested;
       origin = requestedOrigin;
+      roomScope=requestedScope;
       assignments = {};
       statuses = {}; metrics = {};
       savedConfig = localSettings.origin === origin ? localSettings.config : undefined;
@@ -113,6 +129,9 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
     const room = isLobbyStudio ? studio.searchParams.get('name') :
       /^\/studio\/?$/u.test(studio.pathname) ? studio.searchParams.get('room') : null;
     if (!trustedOrigins.has(studio.origin) || !room) throw new Error('VMIX_STUDIO');
+    // A running Rust slot uses its independent capability. Reopening its
+    // local controller must remain possible during a renderer/network failure.
+    if(power&&engine==='rust'&&studioScope(studio.href)===roomScope){openPanel(descriptors,origin);return;}
     const query = new URLSearchParams({ studioId: studio.searchParams.get('studioId') || 'studio-default', room });
     const endpoint = new URL('/api/caster-slots?' + query, studio.origin);
     const response = await contents.session.fetch(endpoint.href, {
@@ -129,7 +148,7 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
   }
   register('castlink:vmix-initial', event => {
     fromPanel(event);
-    return { ...status(), locale: getLocale(), paths: { ...paths }, config: savedConfig, ndiInterfaces: getNdiInterfaces(),
+    return { ...status(), locale: getLocale(), paths: { ...paths }, config: savedConfig, rustAvailable, ndiInterfaces: getNdiInterfaces(),
       slots: descriptors.map(({ id, name, assignment }) => ({ id, name, assignment, nativeName: nativeSlotName(id) })) };
   });
   register('castlink:vmix-pick', async (event, mode) => {
@@ -149,13 +168,17 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
     fromPanel(event);
     if (power || stopping) return { ok: false, error: 'VMIX_BUSY' };
     try {
+      const selectedEngine=config?.engine??'node';
+      if(!['node','rust'].includes(selectedEngine))throw Error('VMIX_RUST_CONFIG');
+      if(selectedEngine==='rust'&&(!rustAvailable||!roomScope||studioScope(client.webContents.getURL?.())!==roomScope||!origin?.startsWith('https://')))return {ok:false,error:'VMIX_RUST_UNAVAILABLE'};
       const jobs = buildVmixSlotJobs({ config, descriptors, origin, paths });
       const [{ mode, fps, bitrateKbps, config: srt }] = jobs;
       const ndiAddress = mode === 'ndi' ? config.ndiAddress ?? '' : savedConfig?.ndiAddress;
       if (mode === 'ndi' && ndiAddress !== '' && !getNdiInterfaces().some(({ address }) => address === ndiAddress)) {
         return { ok: false, error: 'VMIX_NDI_INTERFACE' };
       }
-      savedConfig = { mode, fps, bitrateKbps, ndiAddress, slots: config.slots.map(({ id, source, port }) => ({ id, source, port })),
+      engine=selectedEngine;
+      savedConfig = { mode, engine, fps, bitrateKbps, ndiAddress, slots: config.slots.map(({ id, source, port }) => ({ id, source, port })),
         srt: srt && { mode: srt.mode, address: srt.address, localAddress: srt.localAddress, latencyMs: srt.latencyMs,
           keyLength: srt.keyLength, encrypted: Boolean(srt.passphrase) } };
       localSettings = { origin, config: savedConfig };
@@ -170,9 +193,11 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
           : undefined;
         let worker;
         try {
-          worker = utilityProcess.fork(path.join(__dirname, 'vmix-output-worker.cjs'), [], {
-            stdio: 'ignore', serviceName: 'CastLink vMix output', ...(network && { env: network.env }),
-          });
+          worker = engine==='rust'
+            ? rustWorkerFactory({executable:rustExecutable,env:network?.env})
+            : utilityProcess.fork(path.join(__dirname, 'vmix-output-worker.cjs'), [], {
+              stdio: 'ignore', serviceName: 'CastLink vMix output', ...(network && { env: network.env }),
+            });
         } finally {
           if (!worker) network?.dispose();
         }
@@ -180,13 +205,14 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
         statuses[job.id] = 'connecting';
         const ready = Promise.withResolvers();
         readiness.push(ready.promise);
-        const startupTimeout = setTimeout(() => { worker.kill(); ready.resolve('VMIX_START'); }, 10_000);
+        const startupTimeout = setTimeout(() => { worker.kill(); ready.resolve('VMIX_START'); }, engine==='rust'?16_000:10_000);
         const finishStartup = result => { clearTimeout(startupTimeout); ready.resolve(result); };
         worker.on('message', value => {
           if (workers.get(job.id) !== worker) return;
           if (value?.started === true) { finishStartup(true); return; }
           if (messages.includes(value?.state)) {
             statuses[job.id] = value.state;
+            if (value.state === 'restarting' || value.state === 'revoked') { delete metrics[job.id]; assignments[job.id] = null; }
             if (value.state === 'error') finishStartup(value.code || 'VMIX_START');
           }
           else if (value?.metrics) { const sample = sanitizeOutputMetrics(value.metrics); if (!sample) return; metrics[job.id] = sample; }
@@ -202,7 +228,7 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
           finishStartup('VMIX_START');
           if (workers.get(job.id) !== worker) return;
           workers.delete(job.id);
-          statuses[job.id] = 'error'; delete metrics[job.id];
+          statuses[job.id] = worker.revoked?'revoked':'error'; delete metrics[job.id];
           assignments[job.id] = null;
           power = workers.size > 0;
           emit();
@@ -224,6 +250,8 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
   return {
     openStudio,
     isRunning() { return power || Boolean(stopping); },
+    isRustRunning(){return power&&engine==='rust';},
+    canKeepForNavigation(url){return power&&engine==='rust'&&roomScope!==null&&studioScope(url)===roomScope;},
     reset() {
       if (panel && !panel.isDestroyed()) panel.destroy();
       descriptors = [];
@@ -237,4 +265,4 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
   };
 }
 
-module.exports = { createVmixOutputPanel };
+module.exports = { createVmixOutputPanel, studioScope };

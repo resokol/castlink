@@ -17,17 +17,18 @@ try{buildInfo=JSON.parse(fs.readFileSync(path.join(__dirname,'../build-info.json
 const presenterBuild=buildInfo.presenterBuild===true;
 const pptxTestBuild=presenterBuild||process.argv.includes('--pptx-test-build')||buildInfo.testBuild===true;
 const vmixPilotBuild=buildInfo.vmixPilotBuild===true;
+const rustMediaBuild=vmixPilotBuild&&buildInfo.rustMedia===true;
 const managedRelease=!pptxTestBuild&&!vmixPilotBuild;
 const allowLoopback=!app.isPackaged||pptxTestBuild&&!presenterBuild;
 const remotePcQaMode=remoteHelperMode&&pptxTestBuild&&!presenterBuild&&process.argv.includes('--remote-pc-allow-loopback-test');
-const applicationName=remoteHelperMode?(remotePcQaMode?'CastLink Remote PC Test':'CastLink Remote PC Helper'):presenterBuild?(presentationHelperMode?'CastLink Client Preview Presenter':'CastLink Client Preview'):presentationHelperMode?'CastLink Presentation Helper':pptxTestBuild?'CastLink PPTX Test':vmixPilotBuild?'CastLink vMix Pilot':'CastLink Client';
+const applicationName=remoteHelperMode?(remotePcQaMode?'CastLink Remote PC Test':'CastLink Remote PC Helper'):presenterBuild?(presentationHelperMode?'CastLink Client Preview Presenter':'CastLink Client Preview'):presentationHelperMode?'CastLink Presentation Helper':pptxTestBuild?'CastLink PPTX Test':vmixPilotBuild?(rustMediaBuild?'CastLink Rust Media Pilot':'CastLink vMix Pilot'):'CastLink Client';
 app.setName(applicationName);
 if(remoteHelperMode||presentationHelperMode||!managedRelease){
   const isolatedProfile=path.join(app.getPath('appData'),applicationName);
   fs.mkdirSync(path.join(isolatedProfile,'session'),{recursive:true});
   app.setPath('userData',isolatedProfile);
   app.setPath('sessionData',path.join(isolatedProfile,'session'));
-  if(process.platform==='win32')app.setAppUserModelId?.(remoteHelperMode?'ru.castlink.remote-pc-helper':presenterBuild?(presentationHelperMode?'ru.castlink.client.preview.presenter':'ru.castlink.client.preview'):presentationHelperMode?'ru.castlink.presentation-helper':vmixPilotBuild?'ru.castlink.client.vmix-pilot':'ru.castlink.pptx-test');
+  if(process.platform==='win32')app.setAppUserModelId?.(remoteHelperMode?'ru.castlink.remote-pc-helper':presenterBuild?(presentationHelperMode?'ru.castlink.client.preview.presenter':'ru.castlink.client.preview'):presentationHelperMode?'ru.castlink.presentation-helper':vmixPilotBuild?(rustMediaBuild?'ru.castlink.client.vmix-rust-pilot':'ru.castlink.client.vmix-pilot'):'ru.castlink.pptx-test');
 }
 let launcher, client, picker, finishPicker, pendingSources = [], permissionPolicy, captureDispose, stopController, slideController, setupController, powerPointController;
 let settings = { serverOrigin: 'https://castlink.ru', reserveOrigins: [], locale: 'ru' }, quitting = false;
@@ -39,6 +40,8 @@ if(nativeTheme)nativeTheme.themeSource='system';
 const trustedOrigins = new Set();
 const resourcesRoot = () => app.isPackaged ? process.resourcesPath : path.join(__dirname,'../../../artifacts/desktop-native');
 const vmixAvailable = () => process.platform === 'win32' && (!app.isPackaged || fs.existsSync(path.join(resourcesRoot(),'vmix/node_modules/@livekit/rtc-node/package.json')));
+const rustMediaExecutable=()=>rustMediaBuild||!app.isPackaged
+  ? path.join(resourcesRoot(),'vmix','castlink-media-core.exe') : undefined;
 const ui = name => path.join(__dirname, '../ui', name);
 const labels = () => ({
   ru: { connect:'Подключение…', server:'Сервер', change:'Сменить сервер…', exit:'Выйти', close:'Выйти из CastLink?', warning:'Соединение будет закрыто. Камера, микрофон и демонстрация этого приложения остановятся.', cancel:'Отмена', allow:'Разрешить', deny:'Не разрешать', permission:'Разрешение устройств', microphone:'Микрофон', camera:'Камера', display:'Выбор экрана или окна', output:'Выбор устройства вывода звука', fullscreen:'Полноэкранный режим', error:'Не удалось открыть сервер. Проверьте сеть и доверие HTTPS-сертификату.' },
@@ -86,7 +89,9 @@ async function reloadInterface(window=client||launcher) {
   confirmingReload=true;
   try {
     const text=interfaceReloadText();
-    const result=await dialog.showMessageBox(window,{type:'question',message:text.question,detail:text.detail,buttons:[labels().cancel,text.action],cancelId:0,defaultId:0,noLink:true});
+    const detail=window===client&&vmixController?.isRustRunning?.()?
+      {ru:'Страница перезагрузится. Камера, микрофон и демонстрация могут прерваться. Rust-выходы текущей комнаты продолжат работу. Сервер не перезапускается.',en:'The page will reload. Camera, microphone and screen sharing may be interrupted. Rust outputs in this room will continue. The server will not restart.','zh-CN':'页面将重新加载。摄像头、麦克风和屏幕共享可能中断。当前房间的 Rust 输出将继续。服务器不会重启。'}[settings.locale]:text.detail;
+    const result=await dialog.showMessageBox(window,{type:'question',message:text.question,detail,buttons:[labels().cancel,text.action],cancelId:0,defaultId:0,noLink:true});
     if(result.response===1&&!window.isDestroyed()&&!quitting&&(window===client||window===launcher))window.webContents.reloadIgnoringCache();
   } finally {confirmingReload=false;}
 }
@@ -215,7 +220,7 @@ async function connect(value) {
   remoteControlController=require('./remote-pc-desktop.cjs').createRemotePcDesktop({client:own,ipcMain,trustedOrigins,resourcesPath:resourcesRoot(),getSharedSource:()=>sharedDisplay,toolbar:stopController});
   slideController=require('./slide-panel.cjs').createSlideController({client:own,ipcMain,BrowserWindow,preferences,isLocal,ui,trustedOrigins,getWorkArea:bounds=>screen.getDisplayMatching(bounds).workArea});
   const vmixPanel=vmixAvailable()?require('./vmix-output-panel.cjs').createVmixOutputPanel({client:own,ipcMain,BrowserWindow,utilityProcess,dialog,
-    preferences,isLocal,protectLocal,ui,trustedOrigins,resourcesPath:resourcesRoot(),profile:path.join(app.getPath('userData'),'vmix-outputs.json'),getLocale:()=>settings.locale}):undefined;
+    preferences,isLocal,protectLocal,ui,trustedOrigins,resourcesPath:resourcesRoot(),rustExecutable:rustMediaExecutable(),profile:path.join(app.getPath('userData'),'vmix-outputs.json'),getLocale:()=>settings.locale}):undefined;
   vmixController=vmixPanel;
   const directNdi=vmixAvailable()?require('./vmix-direct-controller.cjs').createDirectNdiController({client:own,ipcMain,utilityProcess,trustedOrigins}):undefined;
   directNdiController=directNdi;
@@ -225,8 +230,9 @@ async function connect(value) {
   own.webContents.on('will-attach-webview',event=>event.preventDefault());
   own.webContents.on('did-start-navigation',(_event,url,inPlace,isMainFrame)=>{if(isMainFrame&&!inPlace){dismissPicker();void remoteControlController?.releaseCapture();pendingDisplay=selectedDisplay=sharedDisplay=undefined;captureDispose?.reset();stopProcessAudio();createPowerPointController();const origin=new URL(url).origin;permissionPolicy.reset({keepGrants:origin===navigationOrigin});navigationOrigin=origin;stopController?.reset();slideController?.reset();}});
   own.webContents.on('render-process-gone',()=>{dismissPicker();void remoteControlController?.releaseCapture();pendingDisplay=selectedDisplay=sharedDisplay=undefined;stopProcessAudio();powerPointController?.dispose();stopController?.reset();slideController?.reset();});
-  own.webContents.on('did-start-navigation',(_event,_url,inPlace,isMainFrame)=>{if(isMainFrame&&!inPlace){void vmixPanel?.reset();directNdi?.reset();}});
-  own.webContents.on('render-process-gone',()=>{void vmixPanel?.reset();directNdi?.reset();});
+  own.webContents.on('did-start-navigation',(_event,url,inPlace,isMainFrame)=>{if(isMainFrame&&!inPlace){if(!vmixPanel?.canKeepForNavigation?.(url))void vmixPanel?.reset();directNdi?.reset();}});
+  own.webContents.on('did-navigate-in-page',(_event,url,isMainFrame)=>{if(isMainFrame&&vmixPanel?.isRustRunning?.()&&!vmixPanel.canKeepForNavigation(url))void vmixPanel.reset();});
+  own.webContents.on('render-process-gone',()=>{if(!vmixPanel?.isRustRunning?.())void vmixPanel?.reset();directNdi?.reset();});
   own.once('closed',()=>{void directNdi?.dispose().finally(()=>{if(directNdiController===directNdi)directNdiController=undefined;});void vmixPanel?.dispose().finally(()=>{if(vmixController===vmixPanel)vmixController=undefined;});});
   let confirming=false;
   own.on('close',event=>{if(quitting)return;event.preventDefault();if(confirming)return;confirming=true;confirmExit().then(async allowed=>{if(allowed){quitting=true;await Promise.all([vmixPanel?.reset(),directNdi?.reset()]);own.destroy();app.quit();}}).finally(()=>confirming=false);});

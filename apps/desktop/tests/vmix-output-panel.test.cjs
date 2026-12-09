@@ -41,6 +41,7 @@ test('vMix panel uses real slots, safe receiver metadata, native IPC and stable 
     });
     await page.goto('http://127.0.0.1:19876/ui/vmix-outputs.html');
     await page.waitForFunction(() => typeof window.__status === 'function');
+    assert.equal(await page.locator('#engine-settings').isVisible(),false);
     const protocols = page.getByRole('group', { name: 'Protocol', exact: true });
     const protocol = name => protocols.getByRole('radio', { name, exact: true });
     assert.equal(await protocol('SRT').isChecked(), true);
@@ -151,4 +152,40 @@ test('vMix panel uses real slots, safe receiver metadata, native IPC and stable 
     assert.match(await page.locator('#notice').innerText(),/No studio slots yet/);
     assert.equal(await page.locator('#toggle').isDisabled(),true);
   } finally { await browser.close(); }
+});
+
+test('experimental build exposes Rust engine selector while stable remains the default', {skip:!chromium||!fs.existsSync(executablePath)}, async()=>{
+  const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});
+  try{
+    const page=await browser.newPage({viewport:{width:1000,height:900}});
+    await page.route('http://127.0.0.1:19877/**',async route=>{
+      const relative=new URL(route.request().url()).pathname;
+      const file=path.join(__dirname,'..',relative);
+      await route.fulfill({contentType:file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':'text/html',body:fs.readFileSync(file)});
+    });
+    await page.addInitScript(()=>{
+      window.calls=[];
+      window.castlinkVmix={initial:async()=>({locale:'ru',rustAvailable:true,engine:'node',slots:[{id:'slot-a',name:'Caster',nativeName:'CastLink-a'}],
+        assignments:{},paths:{},ndiInterfaces:[],running:false,statuses:{}}),
+        start:async config=>{window.calls.push(config);return {ok:true};},stop:async()=>{},pick:async()=>null,onStatus:listener=>{window.statusUpdate=listener;return()=>{};}};
+    });
+    await page.goto('http://127.0.0.1:19877/ui/vmix-outputs.html');
+    await page.waitForFunction(()=>typeof window.statusUpdate==='function');
+    assert.equal(await page.locator('#engine-settings').isVisible(),true);
+    assert.equal(await page.locator('#media-engine').inputValue(),'node');
+    await page.locator('#protocol-ndi').check();
+    await page.locator('#media-engine').selectOption('rust');
+    await page.locator('#toggle').click();
+    await page.waitForFunction(()=>calls.length===1);
+    assert.equal(await page.evaluate(()=>calls[0].engine),'rust');
+    assert.equal(await page.locator('#media-engine').isDisabled(),true);
+    await page.evaluate(()=>statusUpdate({running:true,engine:'rust',statuses:{'slot-a':'source'}}));
+    assert.equal(await page.locator('#media-engine').inputValue(),'rust');
+    await page.locator('#toggle').click();
+    assert.equal(await page.locator('#media-engine').isDisabled(),false);
+    await page.locator('#media-engine').selectOption('node');
+    await page.locator('#toggle').click();
+    await page.waitForFunction(()=>calls.length===2);
+    assert.equal(await page.evaluate(()=>calls[1].engine),'node');
+  }finally{await browser.close();}
 });

@@ -1,5 +1,7 @@
 //! Experimental standalone probes, never started by the existing client.
 mod control;
+#[cfg(feature = "desktop-worker")]
+mod desktop_worker;
 use castlink_media_core::{Frame, FrameClock, SlotBuffer};
 use std::time::{Duration, Instant};
 
@@ -10,6 +12,18 @@ fn main() {
             "castlink-media-core {} (experimental)",
             env!("CARGO_PKG_VERSION")
         );
+        return;
+    }
+    #[cfg(feature = "desktop-worker")]
+    if args.len() == 2 && args[1] == "--worker-info" {
+        println!("{{\"protocol\":1,\"modes\":[\"ndi\",\"srt\",\"omt\"]}}");
+        return;
+    }
+    #[cfg(feature = "desktop-worker")]
+    if args.len() == 2 && args[1] == "--slot-worker" {
+        if !desktop_worker::run() {
+            std::process::exit(1);
+        }
         return;
     }
     #[cfg(feature = "livekit-receiver")]

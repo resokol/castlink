@@ -23,7 +23,7 @@ def b64(value):
 def token(key, secret, identity, publish):
     now = int(time.time())
     fields = {
-        "iss": key, "sub": identity, "nbf": now - 5, "exp": now + 300,
+        "iss": key, "sub": identity, "name": "Fixture caster" if publish else "Fixture receiver", "nbf": now - 5, "exp": now + 300,
         "video": {
             "roomJoin": True, "room": "rust-local-test",
             "canPublish": publish, "canSubscribe": not publish, "canPublishData": False,

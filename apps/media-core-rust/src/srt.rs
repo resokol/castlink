@@ -197,9 +197,59 @@ fn verified_executable(path: &Path) -> Result<PathBuf, SrtError> {
     }
     Ok(p)
 }
+// Windows Job Object owns FFmpeg/relay. If the Rust slot process crashes
+// or is force-terminated, Windows closes the non-inherited job handle and
+// reaps its children instead of leaving a stale SRT listener behind.
+#[cfg(windows)]
+struct ChildJob(windows_sys::Win32::Foundation::HANDLE);
+#[cfg(windows)]
+impl ChildJob {
+    fn new() -> Result<Self, SrtError> {
+        use windows_sys::Win32::System::JobObjects::*;
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err(SrtError::Encoder);
+        }
+        let job = Self(handle);
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let success = unsafe {
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        };
+        if success == 0 {
+            return Err(SrtError::Encoder);
+        }
+        Ok(job)
+    }
+    fn assign(&self, child: &mut Child) -> Result<(), SrtError> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        if unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle().cast()) } == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SrtError::Encoder);
+        }
+        Ok(())
+    }
+}
+#[cfg(windows)]
+impl Drop for ChildJob {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
 struct Children {
     encoder: Child,
     relay: Option<Child>,
+    #[cfg(windows)]
+    job: ChildJob,
 }
 impl Children {
     fn alive(&mut self) -> bool {
@@ -478,10 +528,17 @@ impl SrtSink {
         if config.mode == Mode::Rendezvous {
             c.stdout(Stdio::piped());
         }
-        let encoder = c.spawn().map_err(|_| SrtError::Encoder)?;
+        #[cfg(windows)]
+        let job = ChildJob::new()?;
+        #[allow(unused_mut)]
+        let mut encoder = c.spawn().map_err(|_| SrtError::Encoder)?;
+        #[cfg(windows)]
+        job.assign(&mut encoder)?;
         let mut children = Children {
             encoder,
             relay: None,
+            #[cfg(windows)]
+            job,
         };
         if config.mode == Mode::Rendezvous {
             let stdout = children.encoder.stdout.take().ok_or(SrtError::Relay)?;
@@ -500,6 +557,10 @@ impl SrtSink {
                     .spawn()
                     .map_err(|_| SrtError::Relay)?,
             );
+        }
+        #[cfg(windows)]
+        if let Some(relay) = children.relay.as_mut() {
+            children.job.assign(relay)?;
         }
         let mut video = input(&v, &mut children, &stop, Duration::from_secs(5))?;
         // FFmpeg opens the video input before audio. Prime raw probing with

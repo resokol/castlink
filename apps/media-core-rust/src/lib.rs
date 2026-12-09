@@ -40,7 +40,7 @@ impl Frame {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone, Copy)]
 pub struct Metrics {
     pub received: u64,
     pub superseded: u64,

@@ -190,23 +190,34 @@ fn admits(target: &Target, sid: &str, metadata: &str, studio: &str) -> bool {
             && meta.role.as_deref() == Some("guest")
             && meta.studio_id.as_deref() == Some(studio))
 }
-fn selected(room: &Room, snap: &Snapshot, studio: &str) -> (Vec<RemoteTrackPublication>, u16) {
+fn selected(
+    room: &Room,
+    snap: &Snapshot,
+    studio: &str,
+) -> (Vec<RemoteTrackPublication>, u16, Option<String>) {
     if snap.phase != "assigned" {
-        return (vec![], 0);
+        return (vec![], 0, None);
     }
     let Some(target) = &snap.target else {
-        return (vec![], 0);
+        return (vec![], 0, None);
     };
     let participants = room.remote_participants();
     let Some(owner) = participants
         .values()
         .find(|p| p.identity().as_str() == target.identity)
     else {
-        return (vec![], 0);
+        return (vec![], 0, None);
     };
     if !admits(target, owner.sid().as_str(), &owner.metadata(), studio) {
-        return (vec![], 0);
+        return (vec![], 0, None);
     }
+    let name: String = owner
+        .name()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    let assignment = if name.is_empty() { None } else { Some(name) };
     let owner_rotation = if snap.source == Source::Camera {
         serde_json::from_str::<Metadata>(&owner.metadata())
             .ok()
@@ -222,13 +233,13 @@ fn selected(room: &Room, snap: &Snapshot, studio: &str) -> (Vec<RemoteTrackPubli
     let sender = if snap.source == Source::Screen {
         if let Some(alias) = &snap.remote_pc_source {
             if alias.owner.identity != target.identity || alias.owner.sid != owner.sid().as_str() {
-                return (vec![], 0);
+                return (vec![], 0, assignment);
             }
             let Some(helper) = participants.values().find(|p| {
                 p.identity().as_str() == alias.helper.identity
                     && p.sid().as_str() == alias.helper.sid
             }) else {
-                return (vec![], 0);
+                return (vec![], 0, assignment);
             };
             exact = Some(alias);
             helper
@@ -253,7 +264,7 @@ fn selected(room: &Room, snap: &Snapshot, studio: &str) -> (Vec<RemoteTrackPubli
     {
         out.push(p.clone());
     } else if exact.is_some() {
-        return (out, 0);
+        return (out, 0, assignment);
     }
     if let Some(p) = pubs
         .values()
@@ -267,7 +278,7 @@ fn selected(room: &Room, snap: &Snapshot, studio: &str) -> (Vec<RemoteTrackPubli
     {
         out.push(p.clone());
     }
-    (out, owner_rotation)
+    (out, owner_rotation, assignment)
 }
 async fn snapshot(http: &reqwest::Client, link: &SlotLink) -> Result<Response, ReceiverError> {
     let mut response = http
@@ -296,6 +307,26 @@ async fn snapshot(http: &reqwest::Client, link: &SlotLink) -> Result<Response, R
     Ok(result)
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReceiverPhase {
+    #[default]
+    Connecting,
+    Waiting,
+    Source,
+    Unavailable,
+    Revoked,
+}
+impl ReceiverPhase {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::Waiting => "waiting",
+            Self::Source => "source",
+            Self::Unavailable => "unavailable",
+            Self::Revoked => "revoked",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReceiverStatus {
     pub video_frames: u64,
     pub audio_samples: u64,
@@ -305,10 +336,13 @@ pub struct ReceiverStatus {
     pub reader_restarts: u64,
     pub connected: bool,
     pub expects_video: bool,
+    pub audio_active: bool,
+    pub phase: ReceiverPhase,
 }
 pub struct ReceiverBuffer {
     pub slot: SlotBuffer,
     pub status: ReceiverStatus,
+    pub assignment: Option<String>,
     last_video: Instant,
     generation: u64,
     video_epoch: u64,
@@ -320,12 +354,17 @@ impl ReceiverBuffer {
         Self {
             slot: SlotBuffer::new(1),
             status: ReceiverStatus::default(),
+            assignment: None,
             last_video: Instant::now(),
             generation: 1,
             video_epoch: 1,
             owner_rotation: 0,
             audio_epoch: 1,
         }
+    }
+    pub fn video_age_ms(&self) -> Option<u64> {
+        (self.status.width > 0 && self.status.height > 0)
+            .then(|| self.last_video.elapsed().as_millis().min(u64::MAX as u128) as u64)
     }
     fn clear_video(&mut self) {
         self.video_epoch += 1;
@@ -337,10 +376,13 @@ impl ReceiverBuffer {
     fn clear_audio(&mut self) {
         self.audio_epoch += 1;
         self.slot.clear_audio();
+        self.status.audio_active = false;
     }
     fn reset(&mut self) {
         self.generation += 1;
         self.owner_rotation = 0;
+        self.assignment = None;
+        self.status.audio_active = false;
         self.video_epoch += 1;
         self.audio_epoch += 1;
         let _ = self.slot.replace(self.generation);
@@ -566,6 +608,7 @@ impl Binding {
                                     && b.slot.push_audio(generation, &frame.data).is_ok()
                                 {
                                     b.status.audio_samples += frame.data.len() as u64;
+                                    b.status.audio_active = true;
                                 }
                             }
                         }),
@@ -601,6 +644,7 @@ pub async fn receive(
     let mut room: Option<Room> = None;
     let mut events: Option<tokio::sync::mpsc::UnboundedReceiver<RoomEvent>> = None;
     let mut accepted: Option<Snapshot> = None;
+    let mut snapshot_unavailable = false;
     let mut last_revision = None;
     let mut active_room = String::new();
     // HTTP latency never blocks room event handling or decoder tasks.
@@ -637,11 +681,14 @@ pub async fn receive(
                 match next{
                     Err(ReceiverError::Revoked)=>break Err(ReceiverError::Revoked),
                     Err(_)=>{
+                        snapshot_unavailable=true;
                         accepted=None;binding.clear(&buffer);
+                        if let Ok(mut b)=buffer.lock(){b.status.phase=ReceiverPhase::Unavailable;}
                         if let Some(old)=room.take(){let _=old.close().await;}
                         events=None;
                     }
                     Ok(next)=>{
+                        snapshot_unavailable=false;
                         if active_room!=next.room{
                             binding.clear(&buffer);accepted=None;
                             if let Some(old)=room.take(){let _=old.close().await;}
@@ -661,6 +708,7 @@ pub async fn receive(
                         accepted=Some(next.snapshot);
                         if assigned&&room.as_ref().map_or(true,|r|r.connection_state()==ConnectionState::Disconnected){
                             binding.clear(&buffer);
+                            if let Ok(mut b)=buffer.lock(){b.status.phase=ReceiverPhase::Connecting;}
                             if let Some(old)=room.take(){let _=old.close().await;}
                             events=None;
                             let mut options=RoomOptions::default();
@@ -685,13 +733,39 @@ pub async fn receive(
             b.status.connected = connected;
         }
         if connected {
-            let (desired, rotation) = match (&room, &accepted) {
+            let (desired, rotation, assignment) = match (&room, &accepted) {
                 (Some(r), Some(s)) => selected(r, s, &link.studio),
-                _ => (vec![], 0),
+                _ => (vec![], 0, None),
             };
             binding.reconcile(desired, rotation, link.source, &buffer);
+            if let Ok(mut b) = buffer.lock() {
+                b.assignment = assignment;
+            }
         } else if !binding.publications.is_empty() {
             binding.clear(&buffer);
+        }
+        if let Ok(mut b) = buffer.lock() {
+            if !connected {
+                b.assignment = None;
+            }
+            b.status.phase = if snapshot_unavailable {
+                ReceiverPhase::Unavailable
+            } else if accepted
+                .as_ref()
+                .is_some_and(|s| s.phase != "assigned" || s.target.is_none())
+            {
+                ReceiverPhase::Waiting
+            } else if connected
+                && (if b.status.expects_video {
+                    b.status.width > 0
+                } else {
+                    b.status.audio_active || b.status.width > 0
+                })
+            {
+                ReceiverPhase::Source
+            } else {
+                ReceiverPhase::Connecting
+            };
         }
         if events.as_ref().is_some_and(|rx| rx.is_closed()) {
             events = None;
@@ -702,6 +776,11 @@ pub async fn receive(
     binding.clear(&buffer);
     if let Ok(mut b) = buffer.lock() {
         b.status.connected = false;
+        b.status.phase = if result == Err(ReceiverError::Revoked) {
+            ReceiverPhase::Revoked
+        } else {
+            ReceiverPhase::Waiting
+        };
     }
     if let Some(room) = room {
         let _ = room.close().await;
@@ -1033,7 +1112,7 @@ mod tests {
             loop {
                 {
                     let mut b = buffer.lock().unwrap();
-                    if b.status.video_frames >= 15 && b.status.audio_samples >= 48000 {
+                    if b.status.video_frames >= 15 && b.status.audio_samples >= 48000 && b.status.phase == ReceiverPhase::Source && b.assignment.as_deref() == Some("Fixture caster") {
                         let frame = b.slot.video_for_tick().unwrap();
                         assert_eq!((frame.width, frame.height), (640, 360));
                         assert!(frame.data[0] > 140);
@@ -1059,7 +1138,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1600)).await;
         let cleared = {
             let mut b = buffer.lock().unwrap();
-            b.slot.video_for_tick().is_none() && !b.status.expects_video
+            b.slot.video_for_tick().is_none() && !b.status.expects_video && b.status.phase == ReceiverPhase::Waiting && b.assignment.is_none()
         };
         let after = buffer.lock().unwrap().status;
         // Delayed snapshots must not restore an assignment that was released.
