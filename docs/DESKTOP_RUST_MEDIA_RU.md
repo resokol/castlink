@@ -343,3 +343,13 @@ OMT receiver только уникальный синтетический ист
   Отдельные имя, профиль, версия и каталог артефактов
   `artifacts/vmix-rust-pilot`; обновления отключены. Полный Windows
   пакет с LiveKit ещё не собран и не проверен в реальном vMix.
+
+### Отдельный Windows CI
+
+Workflow `.github/workflows/windows-rust-media-pilot.yml` предназначен
+исключительно для `desktop/rust-media`, на отдельном Windows runner.
+Он выполняет Rust и Electron тесты, собирает portable-пилот и проверяет
+версию, SHA-256, наличие и запуск упакованного Rust worker. Публикации
+релиза, обновления production и установки на node2 нет. Артефакты CI
+хранятся семь дней. Наличие workflow не означает, что Windows-сборка
+уже создана: необходим успешный прогон CI и затем проверка на ПК с vMix.

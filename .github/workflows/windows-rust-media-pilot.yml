@@ -1,0 +1,56 @@
+name: Windows Rust media pilot
+on:
+  push:
+    branches: [desktop/rust-media]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-rust-media-pilot
+  cancel-in-progress: false
+jobs:
+  pilot:
+    if: github.ref == 'refs/heads/desktop/rust-media'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12.23.0
+          dest: '${{ runner.temp }}\pnpm-setup'
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+      - name: Prepare Windows Rust MSVC toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=1.100.1-x86_64-pc-windows-msvc" >> $env:GITHUB_ENV
+      - name: Verify native worker
+        working-directory: apps/media-core-rust
+        run: cargo test --locked --features desktop-worker --target x86_64-pc-windows-msvc
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @castlink/desktop test
+      - name: Build isolated portable pilot
+        id: artifacts
+        run: pnpm --filter @castlink/desktop package:win --vmix-pilot --rust-media
+      - name: Verify staged Rust worker and artifact identity
+        env:
+          PILOT_DIRECTORY: ${{ steps.artifacts.outputs.artifactDirectory }}
+        run: node apps/desktop/scripts/verify-rust-pilot.cjs
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: CastLink-Rust-Pilot-${{ github.sha }}
+          path: |
+            ${{ steps.artifacts.outputs.artifactDirectory }}/CastLink-Rust-Media-Pilot-*.exe
+            ${{ steps.artifacts.outputs.artifactDirectory }}/manifest.json
+            ${{ steps.artifacts.outputs.artifactDirectory }}/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
