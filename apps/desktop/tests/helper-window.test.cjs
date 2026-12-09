@@ -9,7 +9,7 @@ test('window preparation stays typed and foreground refusal is recoverable witho
   if(body.action==='poll')return{operation:op};if(body.action==='result')result=body.result;return{ok:true};
  }});
  assert.deepEqual((await session.pair('cp2_'+'a'.repeat(43))).context,context);
- const run=async(method,args)=>{op={operationId:require('node:crypto').randomUUID(),method,args,expiresAt:Date.now()+2000};await session.poll();await new Promise(r=>setImmediate(r));};
+ const run=async(method,args)=>{op={operationId:require('node:crypto').randomUUID(),method,args,expiresAt:args.expiresAt??Date.now()+2000};await session.poll();await new Promise(r=>setImmediate(r));};
  await run('prepare',{kind:'window'});assert.deepEqual(prepared,{kind:'window'});assert.equal(result.kind,'window');
  await run('start',{preparedId:'prepared'});assert.deepEqual(confirmation,{method:'start',args:{preparedId:'prepared'}});
  await run('step',{id:'pdf',commandId:'next',direction:'next',expiresAt:Date.now()+2000});assert.deepEqual(result,{error:'WINDOW_SLIDES_FOREGROUND'});
