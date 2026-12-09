@@ -49,7 +49,8 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then echo "Release already exists; refusing overwrite"; exit 1; fi
           latest_before=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
           gh release create "$TAG" "$exe" manifest.json SHA256SUMS --draft --prerelease --latest=false --target "$SOURCE" --title 'CastLink Rust Media Pilot 1.0.5-vmix.3.rust.1' --notes 'Experimental portable Windows x64 client. Separate profile; Node.js remains the default. Select Rust in native output settings. NDI/SRT/OMT; Windows build and automated tests passed. Live vMix and long-duration broadcast tests are pending. This is not a stable update and does not install or update the server.'
-          gh api "repos/$GH_REPO/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          gh api "repos/$GH_REPO/releases?per_page=100" --paginate --jq '.[] | select(.tag_name==env.TAG)' > "$RUNNER_TEMP/release.json"
+          test "$(jq -s length "$RUNNER_TEMP/release.json")" = 1
           for file in "$exe" manifest.json SHA256SUMS; do
             digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
             size=$(stat -c%s "$file")
