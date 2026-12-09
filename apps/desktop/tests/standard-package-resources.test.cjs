@@ -18,6 +18,7 @@ test('the standard package ships native presentation helpers and the vMix runtim
     }
     return '';
   }},
+  '../../../scripts/workstation-storage.cjs':{enforceStorage:source=>assert.equal(source,root)},
   './setup-resources.cjs':{stageSetupResources:(_root,resources)=>{const directory=path.join(resources,'setup');fs.mkdirSync(directory,{recursive:true});return{directory};}},
   './updater-resources.cjs':{stageUpdaterResources:(_root,resources)=>{const file=path.join(resources,'updater/castlink-updater.ps1');fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'fixture');return {file};}},
   './build-process-audio.cjs':{buildProcessAudio:(_root,output)=>native('audio',output)},

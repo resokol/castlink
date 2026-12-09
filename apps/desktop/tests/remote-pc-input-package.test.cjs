@@ -4,6 +4,7 @@ test('the standard Windows pipeline compiles and includes the persistent input e
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'castlink-input-package-'));let config,resourcePresentAtBuild=false,builds=[];const runtime={platform:'win32',env:{}};
  const native=(_root,output)=>{builds.push(output);fs.mkdirSync(path.dirname(output),{recursive:true});fs.writeFileSync(output,'inert fixture');return output;};
  const modules={'node:fs':fs,'node:path':path,'node:os':os,'node:crypto':require('node:crypto'),'node:child_process':{execFileSync:(_exe,args)=>args[0]==='rev-parse'?'a'.repeat(40):''},
+  '../../../scripts/workstation-storage.cjs':{enforceStorage:source=>assert.equal(source,root)},
   './setup-resources.cjs':{stageSetupResources:(_r,r)=>{fs.mkdirSync(path.join(r,'setup'),{recursive:true});return{directory:path.join(r,'setup')};}},
   './updater-resources.cjs':{stageUpdaterResources:(_r,r)=>{const file=path.join(r,'updater/castlink-updater.ps1');fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'fixture');return{file};}},
   './build-process-audio.cjs':{buildProcessAudio:native},'./build-window-slides.cjs':{buildWindowSlides:native},'./build-remote-pc-input.cjs':{buildRemotePcInput:native},

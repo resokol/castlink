@@ -1,3 +1,5 @@
+import {enforceStorage} from './workstation-storage.cjs';
+import {fileURLToPath as storageFileURLToPath} from 'node:url';
 import {readFile,writeFile,mkdir,lstat} from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -27,6 +29,7 @@ async function checkedFile(source,name,expected){
 // Assemble an already admitted native package. This does not build, execute or
 // claim platform acceptance, download images, or modify a server/profile.
 export async function packageEasySetup(options){
+  enforceStorage(path.resolve(path.dirname(storageFileURLToPath(import.meta.url)), '..'), options.output);
  const {profilesRoot,resumeProfile}=options;
  if(typeof profilesRoot!=='string'||!path.win32.isAbsolute(profilesRoot)||!(/^[A-Za-z]:\\/.test(profilesRoot))||/[\x00-\x1f\x7f"%]/.test(profilesRoot)||profilesRoot.split(/[\\/]/).includes('..'))throw Error('An explicit Windows profile directory is required.');
  if(resumeProfile!==undefined&&!/^[a-z][a-z0-9-]{0,31}$/.test(resumeProfile))throw Error('Invalid resume profile.');

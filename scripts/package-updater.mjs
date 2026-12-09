@@ -1,3 +1,5 @@
+import {enforceStorage} from './workstation-storage.cjs';
+import {fileURLToPath as storageFileURLToPath} from 'node:url';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -22,6 +24,7 @@ async function regular(file){
  return fs.readFile(file);
 }
 export async function assembleUpdaterPackage({root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),output,commit,version}){
+  enforceStorage(path.resolve(path.dirname(storageFileURLToPath(import.meta.url)), '..'), output);
  const manifest=identity(commit,version);if(!output)throw Error('New output directory required');
  output=path.resolve(output);
  try{await fs.lstat(output);throw Error('Output already exists');}catch(e){if(e.code!=='ENOENT')throw e;}

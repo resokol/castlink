@@ -1,5 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$InputDirectory,[Parameter(Mandatory=$true)][string]$OutputDirectory)
 $ErrorActionPreference='Stop'
+& (Join-Path $PSScriptRoot 'workstation-storage.ps1') -OutputPath $OutputDirectory
 # Build host only: observed .NET Framework compiler, never distributed/executed by CLI.
 $framework=[Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory().TrimEnd('\')
 $expected=[IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'Microsoft.NET\Framework64\v4.0.30319')
