@@ -10,6 +10,7 @@ const {stagePackage,artifactNames}=require('./package-files.cjs');
 async function main(){
   if(process.platform!=='win32')throw Error('Build the Windows client on Windows');
   const root=path.resolve(__dirname,'../../..'),desktop=path.resolve(__dirname,'..');
+  require('../../../scripts/workstation-storage.cjs').enforceStorage(root);
   const vmixPilotBuild=process.argv?.includes('--vmix-pilot')===true;
   const commit=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
   if(execFileSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).trim())throw Error('Commit the candidate before packaging so source provenance is exact');

@@ -1,3 +1,4 @@
+import {enforceStorage} from './workstation-storage.cjs';
 import fs from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
 import path from 'node:path';
@@ -36,6 +37,7 @@ function packageDocumentation(name,text,product){
  return text;
 }
 export async function assemble({root=process.cwd(),output,image,commit,imageId,officialImageIds,launcher,track='server-setup'}) {
+  enforceStorage(root, output);
  if(!['server-setup','linux'].includes(track))throw new Error('Select server-setup or linux');
  const product=releaseTracks.resolveTrack(track,commit,root);
  if (!/^[a-f0-9]{40}$/.test(commit)||!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error('actual commit and Docker image ID required');

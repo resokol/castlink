@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {enforceStorage} from './workstation-storage.cjs';
 // Offline developer packager. No downloads, signing, installation or release mode.
 import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
@@ -95,6 +96,7 @@ export async function verifyPackage(root){
 }
 
 export async function packageCli(options){
+  enforceStorage(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), options.output);
  if(options.development!==true)throw Error('Explicit --development is required; release packaging is not implemented.');
  const {target,dist,serverManifest:serverPath,runtimeArchive,output}=options, runtime=RUNTIMES[target];if(!runtime)throw Error('Unsupported target.');
  const cliPackage=options.cliPackage??fileURLToPath(new URL('../apps/cli/package.json',import.meta.url));

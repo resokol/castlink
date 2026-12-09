@@ -1,3 +1,4 @@
+import {enforceStorage} from './workstation-storage.cjs';
 import fs from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -144,6 +145,7 @@ if(-not $VerifyOnly){
 `;}
 
 export async function assembleWslPackage({root=process.cwd(),output,rootfs,sources,upstreamSources,inventory,commit,version,repository='resokol/castlink',python=process.env.CASTLINK_PYTHON||'python3'}){
+  enforceStorage(root, output);
  if(!/^[a-f0-9]{40}$/.test(commit??''))throw Error('Exact source commit required');
  if(!tracks.VERSION.test(version??''))throw Error('Valid product version required');
  if(!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(repository))throw Error('Invalid repository');

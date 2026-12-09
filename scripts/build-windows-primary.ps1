@@ -1,5 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$Output,[Parameter(Mandatory=$true)][string]$Include)
 $ErrorActionPreference='Stop'
+& (Join-Path $PSScriptRoot 'workstation-storage.ps1') -OutputPath $Output
 if($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64'){throw 'Windows x64 build runner required'}
 # Build-host discovery only. No installer/runtime/compiler discovery in castlink.exe.
 $vswhere='C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'

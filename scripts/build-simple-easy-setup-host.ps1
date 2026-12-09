@@ -1,5 +1,6 @@
-﻿param([string]$Output)
+param([string]$Output)
 $ErrorActionPreference='Stop'
+& (Join-Path $PSScriptRoot 'workstation-storage.ps1') -OutputPath $Output
 if(-not $Output){throw 'Output required'}
 $compiler=Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
 if(-not(Test-Path $compiler)){throw 'Windows .NET Framework compiler unavailable'}

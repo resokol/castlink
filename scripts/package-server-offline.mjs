@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import {enforceStorage} from './workstation-storage.cjs';
+import {fileURLToPath as storageFileURLToPath} from 'node:url';
 // Artifact preparation only: no Docker, registry listener, network or setup effects.
 import {validateOfflineRelease,validateOfflinePrivateConfig} from './offline-release.mjs';
 import {constants} from 'node:fs';
@@ -237,6 +239,7 @@ export async function validateOfflineInput(inputPath){
  return {input:normalized,release,files,totalBytes:total,inputSnapshot:{size:inputSnapshot.size,sha256:inputSnapshot.sha256}};
 }
 export async function packageServerOffline(options){
+  enforceStorage(path.resolve(path.dirname(storageFileURLToPath(import.meta.url)), '..'), options.output);
  if(options.development!==true)throw Error('Explicit development mode is required.');
  const validated=await validateOfflineInput(options.input),output=path.resolve(options.output);
  const normalized=Buffer.from(JSON.stringify(validated.input,null,2)+'\n');if(validated.totalBytes+normalized.length>LIMITS.total)throw Error('Offline aggregate size bound exceeded.');await noLinks(path.dirname(output));
