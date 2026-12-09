@@ -14,7 +14,21 @@ fn main() {
     }
     #[cfg(feature = "livekit-receiver")]
     if args.len() == 2 && args[1] == "--livekit-slot-probe" {
-        if !livekit_probe() {
+        if !livekit_probe(false) {
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(all(feature = "livekit-receiver", feature = "ndi-output"))]
+    if args.len() == 2 && args[1] == "--livekit-ndi-probe" {
+        if !livekit_probe(true) {
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(feature = "ndi-output")]
+    if args.get(1).map(String::as_str) == Some("--synthetic-ndi-probe") {
+        if !synthetic_ndi_probe(&args) {
             std::process::exit(1);
         }
         return;
@@ -54,17 +68,32 @@ fn main() {
 }
 
 #[cfg(feature = "livekit-receiver")]
-fn livekit_probe() -> bool {
+fn livekit_probe(enable_ndi: bool) -> bool {
     use castlink_media_core::livekit_receiver::{receive, ReceiverBuffer, SlotLink};
     use std::{
         io::Read,
         sync::{Arc, Mutex},
     };
+    #[cfg(feature = "ndi-output")]
+    #[derive(serde::Deserialize)]
+    struct NdiInput {
+        name: String,
+        width: u32,
+        height: u32,
+        fps: u32,
+        library_path: Option<std::path::PathBuf>,
+    }
     #[derive(serde::Deserialize)]
     struct Input {
         trusted_origin: String,
         link: String,
         seconds: u64,
+        #[cfg(feature = "ndi-output")]
+        ndi: Option<NdiInput>,
+    }
+    #[cfg(not(feature = "ndi-output"))]
+    if enable_ndi {
+        return false;
     }
     let mut bytes = Vec::new();
     if std::io::stdin()
@@ -96,6 +125,16 @@ fn livekit_probe() -> bool {
     runtime.block_on(async{
         let (stop,rx)=tokio::sync::watch::channel(false);
         let buffer=Arc::new(Mutex::new(ReceiverBuffer::new()));
+        #[cfg(feature="ndi-output")]
+        let ndi_worker=if enable_ndi{
+            use castlink_media_core::{ndi::NdiWorker,output::{self,Format,OutputError}};
+            let Some(ndi)=input.ndi else{eprintln!("Missing NDI configuration");return false;};
+            let source=buffer.clone();
+            match NdiWorker::start(ndi.library_path,ndi.name,Format{width:ndi.width,height:ndi.height,fps:ndi.fps},
+                move|pcm,skip|output::pull_slot(&mut source.lock().map_err(|_|OutputError::Source)?.slot,pcm,skip)){
+                Ok(worker)=>Some(worker),Err(error)=>{eprintln!("NDI startup: {:?}",error);return false;}
+            }
+        }else{None};
         let mut task=tokio::spawn(receive(link,buffer.clone(),rx));
         let timer=tokio::time::sleep(Duration::from_secs(input.seconds));
         tokio::pin!(timer);
@@ -103,8 +142,102 @@ fn livekit_probe() -> bool {
             result=&mut task=>result,
             _=&mut timer=>{let _=stop.send(true);task.await},
         };
+        #[cfg(feature="ndi-output")]
+        let ndi_ok=if let Some(worker)=ndi_worker{
+            match worker.join(){
+                Ok(m)=>{println!("NDI output: video={} audio={} repeats={} black={} missed={}",m.video_sent,m.audio_sent,m.repeated,m.black,m.missed_ticks);m.video_sent>0&&m.audio_sent>0&&m.video_sent>m.black},
+                Err(_)=>{eprintln!("NDI output failed");false}
+            }
+        }else{true};
+        #[cfg(not(feature="ndi-output"))]
+        let ndi_ok=true;
         let s=buffer.lock().unwrap().status;
         println!("{{\"mode\":\"livekit-slot-probe\",\"video_frames\":{},\"audio_samples\":{},\"invalid_frames\":{},\"reader_restarts\":{}}}",s.video_frames,s.audio_samples,s.invalid_frames,s.reader_restarts);
-        matches!(result,Ok(Ok(())))&&s.video_frames>0&&s.audio_samples>0
+        matches!(result,Ok(Ok(())))&&s.video_frames>0&&s.audio_samples>0&&ndi_ok
     })
+}
+
+#[cfg(feature = "ndi-output")]
+fn synthetic_ndi_probe(args: &[String]) -> bool {
+    use castlink_media_core::{
+        ndi::NdiWorker,
+        output::{self, Format, OutputError},
+    };
+    use std::{
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
+    if !(7..=8).contains(&args.len()) {
+        eprintln!("Usage: castlink-media-core --synthetic-ndi-probe NAME WIDTH HEIGHT FPS SECONDS [ABSOLUTE_LIBRARY_PATH]");
+        return false;
+    }
+    let format = Format {
+        width: args[3].parse().unwrap_or(0),
+        height: args[4].parse().unwrap_or(0),
+        fps: args[5].parse().unwrap_or(0),
+    };
+    let seconds = args[6].parse::<u64>().unwrap_or(0);
+    if !format.valid() || !(1..=120).contains(&seconds) {
+        return false;
+    }
+    let buffer = Arc::new(Mutex::new(SlotBuffer::new(1)));
+    let source = buffer.clone();
+    let worker = match NdiWorker::start(
+        args.get(7).map(PathBuf::from),
+        args[2].clone(),
+        format,
+        move |pcm, skip| {
+            output::pull_slot(
+                &mut *source.lock().map_err(|_| OutputError::Source)?,
+                pcm,
+                skip,
+            )
+        },
+    ) {
+        Ok(worker) => worker,
+        Err(error) => {
+            eprintln!("NDI startup: {:?}", error);
+            return false;
+        }
+    };
+    let started = Instant::now();
+    let mut clock = FrameClock::new(started, format.fps).unwrap();
+    let mut phase = 0u64;
+    while started.elapsed() < Duration::from_secs(seconds) && !worker.is_finished() {
+        let mut data = vec![128; format.byte_len()];
+        data[..format.width as usize * format.height as usize]
+            .fill(16 + ((started.elapsed().as_millis() / 33) % 180) as u8);
+        {
+            let mut b = buffer.lock().unwrap();
+            let _ = b.push_video(Frame {
+                generation: 1,
+                width: format.width,
+                height: format.height,
+                data,
+            });
+            // Quiet synthetic 440 Hz PCM; no microphone or local device capture.
+            let pcm: Vec<i16> = (0..format.samples() / 2)
+                .flat_map(|_| {
+                    let s = (1500.0
+                        * (phase as f64 * 440.0 * std::f64::consts::TAU / 48_000.0).sin())
+                        as i16;
+                    phase += 1;
+                    [s, s]
+                })
+                .collect();
+            let _ = b.push_audio(1, &pcm);
+        }
+        std::thread::sleep(clock.deadline().saturating_duration_since(Instant::now()));
+        clock.advance(Instant::now());
+    }
+    match worker.join() {
+        Ok(m) => {
+            println!(
+                "synthetic NDI video={} audio={} repeated={} black={} missed={}",
+                m.video_sent, m.audio_sent, m.repeated, m.black, m.missed_ticks
+            );
+            m.video_sent > 0 && m.audio_sent > 0
+        }
+        Err(_) => false,
+    }
 }

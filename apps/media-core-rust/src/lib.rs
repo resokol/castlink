@@ -1,5 +1,6 @@
 //! Standalone media primitives. No web renderer, network or platform APIs.
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const MAX_FRAME_BYTES: usize = 3840 * 2160 * 4;
@@ -53,7 +54,8 @@ pub struct Metrics {
 /// Callers own synchronization; never hold a shared lock across sink writes.
 pub struct SlotBuffer {
     generation: u64,
-    frame: Option<Frame>,
+    frame: Option<Arc<Frame>>,
+    rotation: u16,
     fresh: bool,
     audio: VecDeque<i16>,
     pub metrics: Metrics,
@@ -64,6 +66,7 @@ impl SlotBuffer {
         Self {
             generation,
             frame: None,
+            rotation: 0,
             fresh: false,
             audio: VecDeque::with_capacity(AUDIO_CAPACITY),
             metrics: Metrics::default(),
@@ -91,6 +94,12 @@ impl SlotBuffer {
     }
 
     pub fn push_video(&mut self, frame: Frame) -> Result<(), MediaError> {
+        self.push_video_rotated(frame, 0)
+    }
+    pub fn push_video_rotated(&mut self, frame: Frame, rotation: u16) -> Result<(), MediaError> {
+        if ![0, 90, 180, 270].contains(&rotation) {
+            return Err(MediaError::InvalidFrame);
+        }
         if frame.generation != self.generation {
             return Err(MediaError::StaleGeneration);
         }
@@ -98,20 +107,36 @@ impl SlotBuffer {
         if self.fresh {
             self.metrics.superseded += 1;
         }
-        self.frame = Some(frame);
+        self.frame = Some(Arc::new(frame));
+        self.rotation = rotation;
         self.fresh = true;
         self.metrics.received += 1;
         Ok(())
     }
 
-    pub fn video_for_tick(&mut self) -> Option<&Frame> {
+    fn mark_video_tick(&mut self) {
         if self.frame.is_none() {
             self.metrics.blank += 1;
         } else if !self.fresh {
             self.metrics.repeated += 1;
         }
         self.fresh = false;
-        self.frame.as_ref()
+    }
+    pub fn video_for_tick(&mut self) -> Option<&Frame> {
+        self.mark_video_tick();
+        self.frame.as_deref()
+    }
+    /// Share one immutable decoded frame without copying pixels or retaining a lock.
+    pub fn video_snapshot_for_tick(&mut self) -> Option<(Arc<Frame>, u16)> {
+        self.mark_video_tick();
+        self.frame
+            .as_ref()
+            .map(|frame| (frame.clone(), self.rotation))
+    }
+    pub fn discard_audio(&mut self, count: usize) {
+        let n = (count & !1).min(self.audio.len());
+        self.audio.drain(..n);
+        self.metrics.audio_dropped_samples += n as u64;
     }
 
     pub fn push_audio(&mut self, generation: u64, samples: &[i16]) -> Result<(), MediaError> {
@@ -254,3 +279,7 @@ mod tests {
 
 #[cfg(feature = "livekit-receiver")]
 pub mod livekit_receiver;
+
+#[cfg(feature = "ndi-output")]
+pub mod ndi;
+pub mod output;

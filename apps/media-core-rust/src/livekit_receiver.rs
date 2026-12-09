@@ -175,6 +175,7 @@ struct Metadata {
     admission_generation: Option<u64>,
     role: Option<String>,
     studio_id: Option<String>,
+    video_rotation: Option<serde_json::Value>,
 }
 fn admits(target: &Target, sid: &str, metadata: &str, studio: &str) -> bool {
     if target.participant_sid.as_deref() != Some(sid) {
@@ -189,34 +190,45 @@ fn admits(target: &Target, sid: &str, metadata: &str, studio: &str) -> bool {
             && meta.role.as_deref() == Some("guest")
             && meta.studio_id.as_deref() == Some(studio))
 }
-fn selected(room: &Room, snap: &Snapshot, studio: &str) -> Vec<RemoteTrackPublication> {
+fn selected(room: &Room, snap: &Snapshot, studio: &str) -> (Vec<RemoteTrackPublication>, u16) {
     if snap.phase != "assigned" {
-        return vec![];
+        return (vec![], 0);
     }
     let Some(target) = &snap.target else {
-        return vec![];
+        return (vec![], 0);
     };
     let participants = room.remote_participants();
     let Some(owner) = participants
         .values()
         .find(|p| p.identity().as_str() == target.identity)
     else {
-        return vec![];
+        return (vec![], 0);
     };
     if !admits(target, owner.sid().as_str(), &owner.metadata(), studio) {
-        return vec![];
+        return (vec![], 0);
     }
+    let owner_rotation = if snap.source == Source::Camera {
+        serde_json::from_str::<Metadata>(&owner.metadata())
+            .ok()
+            .and_then(|m| m.video_rotation)
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u16::try_from(v).ok())
+            .filter(|r| [0, 90, 180, 270].contains(r))
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let mut exact = None;
     let sender = if snap.source == Source::Screen {
         if let Some(alias) = &snap.remote_pc_source {
             if alias.owner.identity != target.identity || alias.owner.sid != owner.sid().as_str() {
-                return vec![];
+                return (vec![], 0);
             }
             let Some(helper) = participants.values().find(|p| {
                 p.identity().as_str() == alias.helper.identity
                     && p.sid().as_str() == alias.helper.sid
             }) else {
-                return vec![];
+                return (vec![], 0);
             };
             exact = Some(alias);
             helper
@@ -241,7 +253,7 @@ fn selected(room: &Room, snap: &Snapshot, studio: &str) -> Vec<RemoteTrackPublic
     {
         out.push(p.clone());
     } else if exact.is_some() {
-        return out;
+        return (out, 0);
     }
     if let Some(p) = pubs
         .values()
@@ -255,7 +267,7 @@ fn selected(room: &Room, snap: &Snapshot, studio: &str) -> Vec<RemoteTrackPublic
     {
         out.push(p.clone());
     }
-    out
+    (out, owner_rotation)
 }
 async fn snapshot(http: &reqwest::Client, link: &SlotLink) -> Result<Response, ReceiverError> {
     let mut response = http
@@ -300,6 +312,7 @@ pub struct ReceiverBuffer {
     last_video: Instant,
     generation: u64,
     video_epoch: u64,
+    owner_rotation: u16,
     audio_epoch: u64,
 }
 impl ReceiverBuffer {
@@ -310,6 +323,7 @@ impl ReceiverBuffer {
             last_video: Instant::now(),
             generation: 1,
             video_epoch: 1,
+            owner_rotation: 0,
             audio_epoch: 1,
         }
     }
@@ -326,6 +340,7 @@ impl ReceiverBuffer {
     }
     fn reset(&mut self) {
         self.generation += 1;
+        self.owner_rotation = 0;
         self.video_epoch += 1;
         self.audio_epoch += 1;
         let _ = self.slot.replace(self.generation);
@@ -395,6 +410,7 @@ impl Binding {
     fn reconcile(
         &mut self,
         desired: Vec<RemoteTrackPublication>,
+        rotation: u16,
         source: Source,
         buffer: &SharedBuffer,
     ) {
@@ -449,6 +465,7 @@ impl Binding {
         let mut restart = false;
         if let Ok(mut b) = buffer.lock() {
             b.status.expects_video = expects;
+            b.owner_rotation = rotation;
             if source == Source::Camera
                 && expects
                 && self.readers.values().any(|r| r.video)
@@ -505,13 +522,17 @@ impl Binding {
                                     break;
                                 }
                                 if let Some((width, height, data)) = packed {
+                                    let rotation = (frame.rotation as u16 + b.owner_rotation) % 360;
                                     if b.slot
-                                        .push_video(Frame {
-                                            generation,
-                                            width,
-                                            height,
-                                            data,
-                                        })
+                                        .push_video_rotated(
+                                            Frame {
+                                                generation,
+                                                width,
+                                                height,
+                                                data,
+                                            },
+                                            rotation,
+                                        )
                                         .is_ok()
                                     {
                                         b.status.video_frames += 1;
@@ -664,11 +685,11 @@ pub async fn receive(
             b.status.connected = connected;
         }
         if connected {
-            let desired = match (&room, &accepted) {
+            let (desired, rotation) = match (&room, &accepted) {
                 (Some(r), Some(s)) => selected(r, s, &link.studio),
-                _ => vec![],
+                _ => (vec![], 0),
             };
-            binding.reconcile(desired, link.source, &buffer);
+            binding.reconcile(desired, rotation, link.source, &buffer);
         } else if !binding.publications.is_empty() {
             binding.clear(&buffer);
         }
@@ -720,6 +741,12 @@ mod tests {
             &t,
             "PA_1",
             r#"{"admissionId":"s","admissionGeneration":3}"#,
+            "studio-default"
+        ));
+        assert!(admits(
+            &t,
+            "PA_1",
+            r#"{"admissionId":"s","admissionGeneration":3,"videoRotation":"invalid"}"#,
             "studio-default"
         ));
         assert!(!admits(
@@ -883,6 +910,39 @@ mod tests {
             source: Source::Camera,
         };
         let buffer = Arc::new(Mutex::new(ReceiverBuffer::new()));
+        #[cfg(feature = "ndi-output")]
+        let ndi_worker = if let Some(path) = std::env::var_os("CASTLINK_LOCAL_NDI_FIXTURE") {
+            use crate::{
+                ndi::NdiWorker,
+                output::{self, Format, OutputError},
+            };
+            let source = buffer.clone();
+            Some(
+                NdiWorker::start(
+                    Some(path.into()),
+                    "LocalLiveKit".into(),
+                    Format {
+                        width: 640,
+                        height: 360,
+                        fps: 60,
+                    },
+                    move |pcm, skip| {
+                        output::pull_slot(
+                            &mut source.lock().map_err(|_| OutputError::Source)?.slot,
+                            pcm,
+                            skip,
+                        )
+                    },
+                )
+                .unwrap(),
+            )
+        } else {
+            None
+        };
+        #[cfg(feature = "ndi-output")]
+        let ndi_enabled = ndi_worker.is_some();
+        #[cfg(not(feature = "ndi-output"))]
+        let ndi_enabled = false;
         let (stop, rx) = watch::channel(false);
         let receiver = tokio::spawn(receive(link, buffer.clone(), rx));
         let media = tokio::time::timeout(Duration::from_secs(20), async {
@@ -893,6 +953,9 @@ mod tests {
                         let frame = b.slot.video_for_tick().unwrap();
                         assert_eq!((frame.width, frame.height), (640, 360));
                         assert!(frame.data[0] > 140);
+                        if ndi_enabled {
+                            break;
+                        }
                         let mut out = [0; 4800];
                         b.slot.read_audio(&mut out).unwrap();
                         if out.iter().any(|s| s.abs() > 100) {
@@ -934,6 +997,12 @@ mod tests {
         let resumed_status = buffer.lock().unwrap().status;
         let _ = stop.send(true);
         let stopped_receiver = receiver.await;
+        #[cfg(feature = "ndi-output")]
+        if let Some(worker) = ndi_worker {
+            let m = worker.join().unwrap();
+            println!("Local LiveKit to NDI ABI: {:?}", m);
+            assert!(m.video_sent > m.black && m.audio_sent > 0);
+        }
         video_task.abort();
         audio_task.abort();
         let _ = publisher.close().await;

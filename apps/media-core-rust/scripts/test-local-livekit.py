@@ -40,6 +40,7 @@ def token(key, secret, identity, publish):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path, help="Path to the test LiveKit server executable")
+    parser.add_argument("--ndi-fixture", action="store_true", help="Route decoded frames into the native test ABI (Linux)")
     args = parser.parse_args()
     server = args.server.resolve(strict=True)
     key, secret = "castlink-rust-local-test", secrets.token_hex(32)
@@ -78,11 +79,27 @@ def main():
                 # This subprocess only uses the loopback fixture and cached Cargo dependencies.
                 env.update(HTTP_PROXY="", http_proxy="", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
                            CARGO_NET_OFFLINE="true")
+                features = "livekit-receiver"
+                if args.ndi_fixture:
+                    library = Path(directory) / "libndi.so.6"
+                    ndi_log = Path(directory) / "ndi-calls.log"
+                    source = Path(__file__).resolve().parents[1] / "tests" / "ndi_fixture.c"
+                    subprocess.run(["cc", "-shared", "-fPIC", "-O2", str(source), "-o", str(library)], check=True)
+                    env.update(CASTLINK_LOCAL_NDI_FIXTURE=str(library), CASTLINK_NDI_FIXTURE_LOG=str(ndi_log))
+                    features += ",ndi-output"
                 subprocess.run(
-                    ["cargo", "test", "--locked", "--features", "livekit-receiver",
+                    ["cargo", "test", "--locked", "--features", features,
                      "local_livekit_camera_audio_and_unassignment", "--", "--ignored", "--nocapture"],
                     cwd=Path(__file__).resolve().parents[1], env=env, check=True, timeout=600,
                 )
+                if args.ndi_fixture:
+                    lines = ndi_log.read_text().splitlines()
+                    video = [line for line in lines if line.startswith("video LocalLiveKit 640 360 30323449 60 1")]
+                    assert any(int(line.split()[-3]) > 140 for line in video), "No decoded media entered native video ABI"
+                    audio = [line for line in lines if line.startswith("audio LocalLiveKit 48000 2 800")]
+                    assert any(line.endswith(" 1") for line in audio), "No non-silent decoded media entered native audio ABI"
+                    assert lines[-2:] == ["stop LocalLiveKit", "destroy"]
+                    print(f"Native ABI verified: {len(video)} video calls, {len(audio)} audio calls")
             finally:
                 process.terminate()
                 try:
