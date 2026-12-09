@@ -53,6 +53,19 @@ function makeRoom({muted=false,absent=false}={}){
  fresh.emit(RoomEvent.Reconnected);await new Promise(setImmediate);
  assert.equal(encodings[0].maxFramerate,120,'explicit advanced studio mode retains control');
  stopBitrate();
+ const previewBudget=makeRoom();
+ previewBudget.track.mediaStreamTrack.getSettings=()=>({frameRate:60});
+ let previewEncodings=[{rid:'q',scaleResolutionDownBy:6,maxBitrate:160000,maxFramerate:20},{rid:'h',scaleResolutionDownBy:3,maxBitrate:450000,maxFramerate:20},{rid:'f',scaleResolutionDownBy:1,maxBitrate:2890000,maxFramerate:60}], writes=0;
+ previewBudget.track.sender={getParameters:()=>({encodings:previewEncodings}),async setParameters(params){writes++;previewEncodings=params.encodings;}};
+ const stopPreview=watchGuestVideoBitrate(previewBudget,error=>{throw Error(error);});
+ await new Promise(setImmediate);
+ assert.deepEqual(previewEncodings.map(e=>e.maxFramerate),[20,20,60],'preserve SDK lower layer caps, do not raise all layers to 60fps');
+ assert.equal(writes,0,'matching preview caps are not repeatedly rewritten');
+ previewEncodings[0].maxFramerate=60;previewEncodings[1].maxFramerate=60;previewBudget.emit(RoomEvent.Reconnected);await new Promise(setImmediate);
+ assert.deepEqual(previewEncodings.map(e=>e.maxFramerate),[20,20,60]);assert.equal(previewEncodings.reduce((n,e)=>n+e.maxBitrate,0),3500000);assert.equal(writes,1);
+ previewBudget.emit(RoomEvent.Reconnected);await new Promise(setImmediate);assert.equal(writes,1,'healthy sender remains untouched');
+ stopPreview();
+
  const lowerRate=makeRoom({absent:true});
  lowerRate.track.mediaStreamTrack.getCapabilities=()=>({width:{max:1280},height:{max:720},frameRate:{max:25}});
  await video.setGuestCameraEnabled(lowerRate,true,()=>({videoCodec:'h264'}),()=>true);

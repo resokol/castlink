@@ -72,6 +72,12 @@ assert.doesNotThrow(()=>helper.assertStudioVideoCodecSupported('av1'));
 assert.throws(()=>helper.assertPublishedStudioVideoCodec({codec:'vp8'},'av1'),/AV1/);
 assert.doesNotThrow(()=>helper.assertPublishedStudioVideoCodec({codec:'av1'},'av1'));
 
+const guestSpatial=[{rid:'q',scaleResolutionDownBy:6,maxBitrate:160000},{rid:'h',scaleResolutionDownBy:3,maxBitrate:450000},{rid:'f',scaleResolutionDownBy:1,maxBitrate:3390000}];
+const guestCap=(fps)=>helper.capStudioVideoEncodings(guestSpatial,4000,fps,true,helper.GUEST_SIMULCAST_PREVIEW_MAX_FPS);
+assert.deepEqual(guestCap(60).map(e=>e.maxFramerate),[20,20,60]);
+assert.deepEqual(guestCap(15).map(e=>e.maxFramerate),[15,15,15]);
+assert.deepEqual(guestCap(undefined).map(e=>e.maxFramerate),[20,20,undefined]);
+assert.equal(helper.capStudioVideoEncodings([{scaleResolutionDownBy:2}],4000,60,true,20)[0].maxFramerate,60,'a single output encoding is never treated as a preview');
 const balanced = helper.capStudioVideoEncodings([
   { rid: 'f', maxBitrate: 1_800_000 },
   { rid: 'q', maxBitrate: 300_000 },

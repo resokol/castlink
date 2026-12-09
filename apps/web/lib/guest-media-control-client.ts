@@ -46,7 +46,10 @@ export function watchGuestMediaSettings(room: Room, options: { studioId: string;
     if (stopped || !command || seen.has(command.id)) return;
     if (seen.size >= 256) return;
     seen.set(command.id, command.expiresAt);
-    if (command.patch.videoCodec) void report({ commandId: command.id, phase: "received", participantSid: command.participantSid, state: options.state() }).catch(() => undefined);
+    if (command.patch.videoCodec) {
+      // Receipt telemetry must not prevent the actual media command.
+      void Promise.resolve().then(() => report({ commandId: command.id, phase: "received", participantSid: command.participantSid, state: options.state() })).catch(() => undefined);
+    }
     void (async () => {
       let error: string | undefined;
       let ownsApply = false;
@@ -57,11 +60,11 @@ export function watchGuestMediaSettings(room: Room, options: { studioId: string;
       } catch (cause) { error = cause instanceof Error ? cause.message : "Не удалось изменить настройки"; if (!stopped) options.onError(error); }
       finally { if (ownsApply) applying = false; }
       await acknowledge(command, error);
-    })();
+    })().catch(cause => { if (!stopped) options.onError(cause instanceof Error ? cause.message : "Не удалось ответить студии"); });
   };
   room.on(RoomEvent.DataReceived, onData);
   let reporting = false;
-  const publishState = () => { expireSeen(); if (stopped || reporting || applying || room.state !== "connected") return; reporting = true; void report({ participantSid: room.localParticipant.sid, state: options.state() }).then(data => {
+  const publishState = () => { expireSeen(); if (stopped || reporting || applying || room.state !== "connected") return; reporting = true; void Promise.resolve().then(() => report({ participantSid: room.localParticipant.sid, state: options.state() })).then(data => {
     if (!stopped && data?.command) onData(new TextEncoder().encode(JSON.stringify(data.command)), undefined, undefined, GUEST_MEDIA_SETTINGS_TOPIC);
   }).catch(cause => { if (!stopped) options.onError(cause instanceof Error ? cause.message : "Не удалось ответить студии"); }).finally(() => { reporting = false; }); };
   const timer = setInterval(publishState, 15_000);

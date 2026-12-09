@@ -92,8 +92,18 @@ function hasLegacySvcEncodings(encodings: readonly RTCRtpEncodingParameters[]) {
 }
 
 /** Apply an aggregate simulcast ceiling or an inclusive SVC ceiling. */
+/** The full-resolution encoder keeps the requested FPS. Only actual smaller
+ * simulcast encodings get the SDK's default 20 FPS preview ceiling.
+ * A single encoding or legacy SVC spatial mode is not a separate preview. */
+export const GUEST_SIMULCAST_PREVIEW_MAX_FPS = 20;
+function encodingFrameRate(encoding: RTCRtpEncodingParameters, encodings: readonly RTCRtpEncodingParameters[], fps: number | undefined, previewMaxFps?: number) {
+  if (previewMaxFps !== undefined && encodings.length > 1 &&
+      !hasLegacySvcEncodings(encodings) && encodings.some(e => (e.scaleResolutionDownBy ?? 1) === 1) &&
+      typeof encoding.scaleResolutionDownBy === "number" && encoding.scaleResolutionDownBy > 1) return Math.min(fps ?? previewMaxFps, previewMaxFps);
+  return fps;
+}
 export function capStudioVideoEncodings<T extends RTCRtpEncodingParameters>(
-  encodings: T[], bitrateKbps: number, fps: number | undefined, allowCaptureFrameRate = false,
+  encodings: T[], bitrateKbps: number, fps: number | undefined, allowCaptureFrameRate = false, previewMaxFps?: number,
 ): T[] {
   if (!isValidStudioVideoBitrateKbps(bitrateKbps) || !(allowCaptureFrameRate ? fps === undefined || Number.isFinite(fps) && fps > 0 && fps <= 1000 : STUDIO_FRAME_RATES.includes(fps as StudioFrameRate))) {
     throw new Error("Некорректный битрейт или частота кадров Studio Return");
@@ -115,21 +125,21 @@ export function capStudioVideoEncodings<T extends RTCRtpEncodingParameters>(
       ? Math.max(1, ceiling - assigned)
       : Math.max(1, Math.floor(ceiling * weights[index] / totalWeight));
     assigned += maxBitrate;
-    return { ...encoding, maxBitrate, maxFramerate: fps };
+    return { ...encoding, maxBitrate, maxFramerate: encodingFrameRate(encoding, encodings, fps, previewMaxFps) };
   });
 }
 
-export function studioVideoEncodingsMatch(encodings: readonly RTCRtpEncodingParameters[], bitrateKbps: number, fps: number | undefined) {
+export function studioVideoEncodingsMatch(encodings: readonly RTCRtpEncodingParameters[], bitrateKbps: number, fps: number | undefined, previewMaxFps?: number) {
   if (!encodings.length) return false;
   const total = hasLegacySvcEncodings(encodings) ? Number(encodings[0].maxBitrate || 0) : encodings.reduce((sum, encoding) => sum + Number(encoding.maxBitrate || 0), 0);
-  return Math.abs(total - bitrateKbps * 1000) <= 1 && encodings.every(encoding => encoding.maxFramerate === fps);
+  return Math.abs(total - bitrateKbps * 1000) <= 1 && encodings.every(encoding => encoding.maxFramerate === encodingFrameRate(encoding, encodings, fps, previewMaxFps));
 }
 
-export async function applyStudioSenderQuality(sender: RTCRtpSender, bitrateKbps: number, fps: number | undefined, allowCaptureFrameRate = false) {
+export async function applyStudioSenderQuality(sender: RTCRtpSender, bitrateKbps: number, fps: number | undefined, allowCaptureFrameRate = false, previewMaxFps?: number) {
   for (let attempt = 0; ; attempt++) {
     const parameters = sender.getParameters();
     if (!parameters.encodings?.length) throw new Error("LiveKit не предоставил параметры кодирования видеопотока");
-    parameters.encodings = capStudioVideoEncodings(parameters.encodings || [], bitrateKbps, fps, allowCaptureFrameRate);
+    parameters.encodings = capStudioVideoEncodings(parameters.encodings || [], bitrateKbps, fps, allowCaptureFrameRate, previewMaxFps);
     try { await sender.setParameters(parameters); return; }
     catch (error) {
       const invalidated = error instanceof DOMException && error.name === "InvalidModificationError";
