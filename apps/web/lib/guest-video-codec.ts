@@ -29,15 +29,22 @@ async function confirmCameraCodec(track: LocalVideoTrack, codec: StudioVideoCode
   if (track.isMuted || typeof track.getRTCStatsReport !== "function") return;
   const deadline = Date.now() + 8000;
   let actual = "";
+  let previous: Map<string, number> | undefined;
   while (valid() && Date.now() < deadline) {
     try {
       const report = await readTrackStats(track, "getRTCStatsReport", Math.min(1500, Math.max(1, deadline - Date.now()))) as RTCStatsReport | undefined;
-      const observed = new Set<string>();
-      report?.forEach(stat => {
-        if (stat.type !== "outbound-rtp" || (stat.kind ?? stat.mediaType) !== "video" || !(stat.framesEncoded > 0 || stat.packetsSent > 0)) return;
+      const observed = new Set<string>(), current = new Map<string, number>();
+      report?.forEach((stat, key) => {
+        if (stat.type !== "outbound-rtp" || (stat.kind ?? stat.mediaType) !== "video") return;
+        const counter = Number(stat.framesEncoded ?? stat.packetsSent ?? 0);
+        current.set(key, counter);
+        // Cumulative counters from an inactive former SSRC do not prove that
+        // codec is currently sending. Require actual progress between samples.
+        if (!previous || !(counter > (previous.get(key) ?? 0))) return;
         const mime = report.get(stat.codecId)?.mimeType as string | undefined;
         if (mime && isStudioVideoCodec(mime.toLowerCase().replace("video/", ""))) observed.add(mime.toLowerCase().replace("video/", ""));
       });
+      if (current.size) previous = current;
       if (observed.size) actual = [...observed].join(", ");
       if (observed.size === 1 && observed.has(codec) && valid()) return;
     } catch { /* Bounded retries tolerate negotiation/statistics startup. */ }

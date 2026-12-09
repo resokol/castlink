@@ -11,6 +11,7 @@ test("crash reports keep standard failure kind and bundle frame while omitting U
  assert.deepEqual(report.frames,["/_next/static/chunks/123-abc.js:8:12"]);
  assert.doesNotMatch(JSON.stringify(report),/plain-secret|secretPassword|eyJabc|invite-secret|private|password/i);
  assert.equal(sanitizeClientError({kind:"rejection",message:"my password is plain-value"}).message,"Message omitted");
+ for(const message of ["Output video renderer stalled while RTP decoder advanced; local rebind","Slot video renderer stalled while RTP decoder advanced; local rebind"]){assert.equal(sanitizeClientError({message}).message,message);assert.equal(sanitizeClientError({message:message+" private"}).message,"Message omitted");}
  assert.equal(sanitizeClientError({kind:"boundary",message:"Minified React error #310; visit https://react.dev/errors/310?args[]=secret"}).message,"Minified React error #310");
 });
 

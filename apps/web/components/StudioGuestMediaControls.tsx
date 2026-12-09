@@ -55,6 +55,10 @@ export function StudioGuestMediaControls({ studioId, roomName, identity, name, c
   };
   const pending = sending || !!view?.command && view.command.expiresAt > Date.now();
   const disabled = pending || !view?.state || !connected || !!view?.offline;
+  const codecCommand = view?.command?.patch.videoCodec ? view.command : undefined;
+  const pendingLabel = !connected ? "Переподключение…" : !codecCommand ? "Ожидаем подтверждение гостя…" :
+    codecCommand.receivedAt ? "Гость меняет кодек и проверяет исходящие кадры…" :
+      Date.now() - codecCommand.issuedAt >= 12_000 ? "Нет подтверждения доставки. Повторяем через HTTPS…" : "Ожидаем получения команды гостем…";
   const gainControl = (key: "micGain" | "listenGain", label: string, max: number) => {
     const commit = (value: number) => { setGainDraft({}); void change({ [key]: value }); };
     return <label>{label} <input aria-label={label} type="range" min="0" max={max} step="1"
@@ -74,7 +78,7 @@ export function StudioGuestMediaControls({ studioId, roomName, identity, name, c
     <label>{t("Видеокодек гостя")} <select aria-label={t("Видеокодек {name}", { name })} value={view?.state?.videoCodec || "vp8"} disabled={disabled || !view?.state?.videoCodec} onChange={event => void change({ videoCodec: event.target.value as StudioVideoCodec })}>{(["vp9", "h264", "h265", "av1", ...(view?.state?.videoCodec === "vp8" ? ["vp8"] as const : [])] as const).map(codec => <option key={codec} value={codec} disabled={!view?.state?.supportedVideoCodecs?.includes(codec)}>{codec === "h265" ? view?.state?.supportedVideoCodecs?.includes(codec) ? "H.265 (HEVC)" : t("H.265 (HEVC) — недоступен") : codec.toUpperCase()}</option>)}</select></label>
     <GuestAudioProfileSelector value={view?.state?.audioProfile} disabled={disabled} busy={pending && !!view?.command?.patch.audioProfile} onChange={audioProfile => void change({ audioProfile })} />
     <label>{t("Маршрут гостя")} <select aria-label={t("Маршрут подключения {name}", { name: name })} value={view?.state?.connectionRoute || "auto"} disabled={disabled} onChange={event => void change({ connectionRoute: event.target.value as "auto" | "normal" | "relay" })}><option value="auto">{t("Автоматически")}</option><option value="normal">{t("Обычный")}</option><option value="relay" disabled={!view?.connectionRoutes?.relay.configured}>{t("Запасной TURN")}</option></select></label>
-    <small role="status">{pending ? connected ? view?.command?.patch.videoCodec ? view.command.receivedAt ? t("Гость меняет кодек и проверяет исходящие кадры…") : t("Ожидаем получения команды гостем…") : t("Ожидаем подтверждение гостя…") : t("Переподключение…") : !connected || view?.offline ? t("Гость отключён. Показаны последние подтверждённые настройки.") : view?.state ? t("Настройки подтверждены гостем.") : t("Ожидаем состояние гостя…")}</small>
+    <small role="status">{pending ? t(pendingLabel) : !connected || view?.offline ? t("Гость отключён. Показаны последние подтверждённые настройки.") : view?.state ? t("Настройки подтверждены гостем.") : t("Ожидаем состояние гостя…")}</small>
     {view?.state?.noiseSuppressionState === "pending" && <small role="status">{t("Обработка применится при включении микрофона.")}</small>}
     {view?.state && !["on", "off", "pending"].includes(view.state.noiseSuppressionState || "") && <small role="status">{t("Браузер гостя не подтвердил состояние шумоподавления.")}</small>}
     {view?.state?.videoCodec && (view.state.videoEnabled === false || view.state.actualVideoCodec !== view.state.videoCodec) && <small role="status">{view.state.videoEnabled === false ? t("Кодек применится при включении камеры.") : t("Кодек камеры не подтверждён.")}</small>}

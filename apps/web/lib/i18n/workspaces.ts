@@ -1937,6 +1937,11 @@ export const workspacesMessages: Record<string, readonly [string, string]> = {
     "Could not retrieve guest settings",
     "无法获取嘉宾设置"
   ],
+  "Гость получил команду, но не завершил смену кодека или не отправил результат.": ["The guest received the command but did not complete the codec change or return the result.", "嘉宾已收到命令，但未完成编解码器更改或未返回结果。"],
+  "Гость не подтвердил получение команды смены кодека.": ["The guest did not confirm receipt of the codec change command.", "嘉宾未确认收到编解码器更改命令。"],
+  "Гость меняет кодек и проверяет исходящие кадры…": ["Guest is changing the codec and checking outgoing frames…", "嘉宾正在更改编解码器并检查发送的帧…"],
+  "Ожидаем получения команды гостем…": ["Waiting for the guest to receive the command…", "正在等待嘉宾接收命令…"],
+  "Нет подтверждения доставки. Повторяем через HTTPS…": ["Delivery not confirmed. Retrying over HTTPS…", "尚未确认送达，正在通过 HTTPS 重试…"],
   "Гость не подтвердил команду. Можно повторить.": [
     "The guest did not confirm the command. You can retry.",
     "嘉宾未确认命令。您可以重试。"

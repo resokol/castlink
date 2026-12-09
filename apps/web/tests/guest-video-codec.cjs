@@ -94,10 +94,13 @@ function makeRoom({muted=false,absent=false}={}){
  const unsupported=makeRoom();global.RTCRtpSender.getCapabilities=()=>({codecs:[{mimeType:'video/VP8'}]});await assert.rejects(video.switchGuestCameraCodec(unsupported,'av1',()=>true),/не поддерживается/);assert.equal(unsupported.calls.length,0);global.RTCRtpSender.getCapabilities=()=>({codecs:['vp8','vp9','h264','av1','h265'].map(c=>({mimeType:'video/'+c}))});
  const actualMismatch=makeRoom();
  actualMismatch.track.sender={};
- actualMismatch.track.getRTCStatsReport=async()=>new Map([['codec',{type:'codec',mimeType:'video/VP8'}],['rtp',{type:'outbound-rtp',kind:'video',framesEncoded:10,codecId:'codec'}]]);
+ let actualFrames=0;actualMismatch.track.getRTCStatsReport=async()=>new Map([['codec',{type:'codec',mimeType:'video/VP8'}],['rtp',{type:'outbound-rtp',kind:'video',framesEncoded:++actualFrames,codecId:'codec'}]]);
  const realNow=Date.now, realTimeout=global.setTimeout;let simulated=realNow();
  Date.now=()=>simulated;global.setTimeout=(fn,ms,...args)=>ms===250?realTimeout(()=>{simulated+=250;fn(...args);},0):realTimeout(fn,ms,...args);
  try {await assert.rejects(video.switchGuestCameraCodec(actualMismatch,'h264',()=>true),/RTP не подтвердил кодек H264: фактически VP8/);assert.equal(actualMismatch.pub.options.videoCodec,'vp8');assert.equal(actualMismatch.track.stopped,0);}finally{Date.now=realNow;global.setTimeout=realTimeout;}
+ const actualMatch=makeRoom();actualMatch.track.sender={};let freshFrames=0;
+ actualMatch.track.getRTCStatsReport=async()=>new Map([['oldCodec',{type:'codec',mimeType:'video/VP8'}],['newCodec',{type:'codec',mimeType:'video/H264'}],['oldRtp',{type:'outbound-rtp',kind:'video',framesEncoded:1000,codecId:'oldCodec'}],['newRtp',{type:'outbound-rtp',kind:'video',framesEncoded:++freshFrames,codecId:'newCodec'}]]);
+ assert.equal(await video.switchGuestCameraCodec(actualMatch,'h264',()=>true),true,'stale SSRC counters cannot mask the active H264 sender');
  const rollback=makeRoom();rollback.failPublish=1;await assert.rejects(video.switchGuestCameraCodec(rollback,'h264',()=>true),/publish failed/);assert.equal(rollback.pub.track,rollback.track);assert.equal(rollback.pub.options.videoCodec,'vp8');
  const fallback=makeRoom();fallback.fallback='vp8';await assert.rejects(video.switchGuestCameraCodec(fallback,'av1',()=>true),/согласовать/);assert.equal(fallback.pub.options.videoCodec,'vp8','failed negotiation restores previous publication');
  const interrupted=makeRoom();let current=true;interrupted.afterUnpublish=()=>{current=false;interrupted.state='reconnecting';};assert.equal(await video.switchGuestCameraCodec(interrupted,'h264',()=>current),false);assert.equal(interrupted.pub,undefined);assert.equal(interrupted.track.stopped,1);

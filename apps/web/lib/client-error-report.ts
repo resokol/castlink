@@ -13,7 +13,7 @@ export function safeBuild(value: unknown): string {
 function messageKind(value: unknown): string {
   if (typeof value !== "string") return "Message omitted";
   const message = value.slice(0, 1024);
-  if (["Value is not a function", "Value is not defined", "Loading chunk failed"].includes(message)) return message;
+  if (["Value is not a function", "Value is not defined", "Loading chunk failed", "Output video renderer stalled while RTP decoder advanced; local rebind", "Slot video renderer stalled while RTP decoder advanced; local rebind"].includes(message)) return message;
   const react = message.match(/^Minified React error #(\d{1,4})\b/);
   if (react) return "Minified React error #" + react[1];
   for (const known of ["Cannot read properties of undefined", "Cannot read properties of null", "Maximum update depth exceeded", "Rendered more hooks than during the previous render", "Rendered fewer hooks than expected", "Invalid hook call", "Maximum call stack size exceeded", "Too much recursion", "ResizeObserver loop", "Failed to fetch dynamically imported module"]) {
