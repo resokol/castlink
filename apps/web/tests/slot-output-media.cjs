@@ -76,6 +76,7 @@ function makeFixture(sourceMode, abortSignal = AbortSignal, pendingBody = false)
     },
     clear(){ownedTracks.clear();videos.length=0;calls.attached.length=0;},
     resumeAudio:async()=>'playing',
+    inspectVideoPlayback:async()=>{},
   };
   const videoRotationModule={exports:{}};
   vm.runInNewContext(compile('lib/video-rotation.ts'),{

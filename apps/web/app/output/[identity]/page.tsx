@@ -7,6 +7,7 @@ import { transportSnapshot } from "@/lib/transport-diagnostics";
 import { hybridExperimentEnabled } from "@/lib/hybrid-feature";
 import { startHybridOutputClient, type HybridOutputController } from "@/lib/hybrid-output-client";
 import { createHybridOutputPlayback } from "@/lib/hybrid-output-playback";
+import { reportBrowserError } from "@/lib/browser-errors";
 import { createOutputTrackBindings } from "@/lib/output-track-bindings";
 
 import { getLiveKitUrl } from "@/lib/livekit-url";
@@ -70,7 +71,7 @@ export default function OutputPage() {
     const tokenAbort = new AbortController();
     const canPlay = () => !disposed && !stopped && room.state === ConnectionState.Connected;
     let stopTelemetry: (() => void) | undefined;
-    const bindings = createOutputTrackBindings(() => videoRef.current, () => audioRef.current);
+    const bindings = createOutputTrackBindings(() => videoRef.current, () => audioRef.current, () => reportBrowserError("error", new Error("Output video renderer stalled while RTP decoder advanced; local rebind")));
     let stopDirect:HybridOutputController|undefined;let selectedRoute={video:false,audio:false};
     const direct=sourceMode==="camera"&&hybridExperimentEnabled(window.location?.hostname)?createHybridOutputPlayback(()=>directVideoRef.current,()=>directAudioRef.current,()=>videoRef.current,active=>bindings.setDirectAudio(active),()=>{stopDirect?.reject(undefined,"playback");},route=>{selectedRoute={video:route.video==="P2P",audio:route.audio==="P2P"};if(!disposed)setTransport(route);}):undefined;
     const clearFeed = () => { direct?.clear();bindings.clear(); setStatus(""); setAudioStatus(""); };
@@ -92,7 +93,7 @@ export default function OutputPage() {
     retryAudio.current = retryPlayback;
     const playbackChanged = () => resumePlayback();
     const visible = () => { if (!document.hidden) resumePlayback(); };
-    const playbackTimer = window.setInterval(() => resumePlayback(), 2000);
+    const playbackTimer = window.setInterval(() => { resumePlayback(); if (canPlay()) void bindings.inspectVideoPlayback(!selectedRoute.video); }, 2000);
     room.on(RoomEvent.AudioPlaybackStatusChanged, playbackChanged);
     document.addEventListener("visibilitychange", visible);
 
@@ -107,17 +108,19 @@ export default function OutputPage() {
     const restoreTarget = () => {
       if (!canPlay()) return;
       let targetFound = false;
+      const selected = new Set<RemoteTrack>();
       for (const participant of room.remoteParticipants.values()) for (const publication of participant.trackPublications.values()) {
         const wanted = remotePcOutputMatches(room, identity, sourceMode, publication, participant, remotePcSources);
         if (publication.isDesired !== wanted) publication.setSubscribed(wanted);
         if (wanted) {
           targetFound = true;
           applyQuality(publication);
-          if (publication.track) bindings.attach(publication.track);
+          if (publication.track && !publication.isMuted) { selected.add(publication.track); bindings.attach(publication.track); }
         } else if (publication.track) {
           bindings.detach(publication.track);
         }
       }
+      bindings.retain(selected);
       if (!targetFound) clearFeed();
       resumePlayback(true, "room-reconnected");
     };
@@ -240,6 +243,9 @@ export default function OutputPage() {
     };
     room.on(RoomEvent.TrackSubscribed, restoreTarget);
     room.on(RoomEvent.TrackPublished, restoreTarget);
+    room.on(RoomEvent.TrackUnpublished, restoreTarget);
+    room.on(RoomEvent.TrackMuted, restoreTarget);
+    room.on(RoomEvent.TrackUnmuted, restoreTarget);
     room.on(RoomEvent.ParticipantConnected, restoreTarget);
     room.on(RoomEvent.ParticipantDisconnected, (participant) => {
       if (participant.identity === identity || remotePcSources.some(source => source.helper.identity === participant.identity)) {

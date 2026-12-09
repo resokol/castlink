@@ -1,0 +1,28 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{load}=require('./load-typescript.cjs');
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'castlink-lease-'));
+process.env.STUDIOLINK_STUDIO_CONTROL_FILE=path.join(dir,'control.json');
+const control=load('../lib/studio-control.ts');
+(async()=>{const original=Date.now;let now=original();Date.now=()=>now;
+try{
+ const a='studio-client-a',b='studio-client-b';
+ const first=await control.joinStudio('room',a);
+ assert.equal((await control.joinStudio('room',b)).role,'moderator');
+ await control.updateStudioDesired('room',first.state.epoch,{onAir:true,preview:true});
+ now+=45001;
+ const next=await control.joinStudio('room',b);
+ assert.equal(next.role,'primary','expired lease is acquired at join, without another click');
+ assert.ok(next.state.epoch>first.state.epoch);
+ assert.equal(next.state.desired.onAir,false);
+ assert.equal(await control.heartbeatStudio('room',a,first.state.epoch),null);
+ assert.equal(await control.releaseStudio('room',a,first.state.epoch),null);
+ const reload=await control.joinStudio('room',b);
+ assert.ok(reload.state.epoch>next.state.epoch);
+ assert.equal(await control.releaseStudio('room',b,next.state.epoch),null,'delayed pagehide cannot release new epoch');
+ await control.releaseStudio('room',b,reload.state.epoch);
+ const contenders=await Promise.all([control.joinStudio('room',a),control.joinStudio('room',b)]);
+ assert.equal(contenders.filter(x=>x.role==='primary').length,1);
+ const winner=contenders.find(x=>x.role==='primary');
+ now+=45001;
+ assert.equal(await control.heartbeatStudio('room',winner.state.primaryClientId,winner.state.epoch),null,'expired heartbeat never revives ownership');
+ console.log('PASS lease expiry, immediate clean release, stale fencing, concurrent join');
+}finally{Date.now=original;fs.rmSync(dir,{recursive:true,force:true});}})().catch(e=>{console.error(e);process.exitCode=1;});

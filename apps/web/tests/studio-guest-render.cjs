@@ -36,6 +36,7 @@ function harness() {
   const frames = new Map(), intervals = new Map();
   let clock = 1000;
   const context = {
+    window: { addEventListener(){}, removeEventListener(){} },
     module: { exports: {} }, room, RoomEvent, Track, bindStudioRoomLifecycle, readGuestReceiveBitrate, createGuestNetworkStatsState, sampleGuestNetworkStats, freshGuestUplink, parseGuestCameraOutbound,
     Date: class extends Date { static now() { return clock; } },
     studioId: 'studio', roomName: 'room', transferSnapshot: undefined,

@@ -553,6 +553,19 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
     let timer: ReturnType<typeof setInterval> | undefined;
     let stopTelemetry: (() => void) | undefined;
     let releaseClientLock: (() => void) | undefined;
+    let ownedLease: { clientId: string; epoch: number } | undefined;
+    const releaseLease = async () => {
+      if (!ownedLease) return;
+      const lease = ownedLease; ownedLease = undefined;
+      // keepalive lets the authenticated same-origin request finish on window close.
+      await fetch("/api/studio-control", { method: "POST", keepalive: true,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "release", studioId, room: roomName, ...lease }) }).catch(() => undefined);
+    };
+    const pageHide = (event: PageTransitionEvent) => { if (!event.persisted) void releaseLease(); };
+    const desktopWindow = window as Window & { __castlinkReleaseStudioControl?: () => Promise<void> };
+    desktopWindow.__castlinkReleaseStudioControl = releaseLease;
+    window.addEventListener("pagehide", pageHide);
     setSessionToken(undefined);
     onAirRef.current = false;
     setOnAir(false);
@@ -736,7 +749,8 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
         setStudioClientId(clientId);
         const joinResponse = await fetch("/api/studio-control", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "join", studioId, room: roomName, clientId }) });
         const joined = await readControlResponse(joinResponse, "Не удалось определить роль Studio Panel");
-        if (cancelled) return;
+        if (joined.role === "primary") ownedLease = { clientId, epoch: Number(joined.epoch) };
+        if (cancelled) { void releaseLease(); return; }
         const joinedRole = joined.role === "moderator" ? "moderator" : "primary";
         studioRoleRef.current = joinedRole;
         setStudioRole(joinedRole);
@@ -833,6 +847,9 @@ function StudioContent({ studioId, initialRoom, transferSnapshot, entryPath = "/
 
     return () => {
       cancelled = true;
+      window.removeEventListener("pagehide", pageHide);
+      if (desktopWindow.__castlinkReleaseStudioControl === releaseLease) delete desktopWindow.__castlinkReleaseStudioControl;
+      void releaseLease();
       outboundResetEvents.forEach(event => room.off(event, clearGuestCameraOutbound));
       guestCameraOutboundRef.current = {};
       if (connectedStudioRoomRef.current === room) connectedStudioRoomRef.current = null;

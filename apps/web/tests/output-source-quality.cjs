@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { load } = require('./load-typescript.cjs');
-const RoomEvent = Object.fromEntries(['AudioPlaybackStatusChanged','TrackSubscribed','DataReceived','ParticipantDisconnected','TrackUnsubscribed','SignalReconnecting','Reconnecting','Disconnected','TrackPublished','ParticipantConnected','Reconnected'].map(x=>[x,x]));
+const RoomEvent = Object.fromEntries(['AudioPlaybackStatusChanged','TrackSubscribed','DataReceived','ParticipantDisconnected','TrackUnsubscribed','SignalReconnecting','Reconnecting','Disconnected','TrackPublished','ParticipantConnected','Reconnected','TrackMuted','TrackUnmuted','TrackUnpublished'].map(x=>[x,x]));
 const DisconnectReason = {CLIENT_INITIATED:1,DUPLICATE_IDENTITY:2,SERVER_SHUTDOWN:3,PARTICIPANT_REMOVED:4,ROOM_DELETED:5};
 const ConnectionState = {Disconnected:'disconnected',Connecting:'connecting',Connected:'connected',Reconnecting:'reconnecting',SignalReconnecting:'signalReconnecting'};
 const Track = { Source:{Camera:'camera',Microphone:'microphone',ScreenShare:'screen',ScreenShareAudio:'screen-audio'},Kind:{Video:'video',Audio:'audio'} };
@@ -41,7 +41,7 @@ async function check(source, bitrate) {
       'livekit-client':{Room,RoomEvent,Track,DisconnectReason,ConnectionState,VideoQuality:{LOW:0,MEDIUM:1,HIGH:2}},
       '@/components/I18nProvider':{useI18n:()=>({t:x=>x,locale:'en'})},
       '@/lib/video-rotation':{useVideoRotation(){}},
-      '@/lib/output-track-bindings':{createOutputTrackBindings:()=>({clear(){feedClears++;},attach(){},detach(){},inspectAudio(){},resumeAudio:async()=>'idle'})},
+      '@/lib/output-track-bindings':{createOutputTrackBindings:()=>({clear(){feedClears++;},attach(){},detach(){},retain(){},inspectVideoPlayback:async()=>{},inspectAudio(){},resumeAudio:async()=>'idle'})},
       '@/lib/livekit-url':{getLiveKitUrl:()=>'wss://example.test'},
       '@/lib/rtc-telemetry':{startRoomTelemetry:()=>()=>{}}
     });

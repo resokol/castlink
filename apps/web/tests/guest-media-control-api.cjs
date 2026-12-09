@@ -57,9 +57,13 @@ const report=(extra={})=>post({action:'report',participantSid:participant.sid,st
   response=await get();let view=await response.json();assert.equal(view.state.audioProfile,'speech','request acceptance does not spoof confirmed state');assert.equal(view.state.noiseSuppressionState,'on','actual browser processing state survives authenticated report');assert.equal(view.command.id,command.id);
   assert.equal((await post({action:'command',participantSid:'PA-1',patch:{connectionRoute:'normal'}})).status,409,'only one in-flight command per guest');
   assert.equal((await report({commandId:'stale-command'})).status,409);
+  const fallbackDelivery=await(await report()).json();assert.equal(fallbackDelivery.command.id,command.id,'authenticated normal report recovers a missed codec command');
+  assert.equal((await report({commandId:command.id,phase:'received'})).status,200);
+  const received=await(await get()).json();assert.equal(received.command.id,command.id);assert.ok(received.command.receivedAt>0);assert.equal(received.result,undefined,'receipt cannot falsely complete the command');
   assert.equal((await report({commandId:command.id,state:{...state,audioProfile:'raw',videoCodec:'vp9',actualVideoCodec:'vp9',supportedVideoCodecs:['vp8','vp9','h264','av1']}})).status,200);
   view=await(await get()).json();assert.equal(view.state.audioProfile,'raw');assert.equal(view.command,undefined);assert.equal(view.result.ok,true);
-  assert.equal((await report({commandId:command.id})).status,409,'an old ACK cannot overwrite a later confirmed state');
+  assert.equal((await report({commandId:command.id})).status,200,'repeat ACK is idempotent after lost response');
+  assert.equal((await(await get()).json()).state.videoCodec,'vp9','repeat ACK cannot overwrite confirmed state');
   assert.equal((await post({action:'command',participantSid:'PA-1',patch:{videoCodec:'av1'}})).status,200);
   const fallbackCommand=sent.at(-1).command;
   assert.equal((await report({commandId:fallbackCommand.id,state:{...state,videoCodec:'av1',actualVideoCodec:'vp8'}})).status,200);

@@ -36,8 +36,13 @@ export async function joinStudio(room: string, clientId: string) {
   return serialize(async () => {
     const all = await load(), state = Object.prototype.hasOwnProperty.call(all, room) ? all[room] : blank(), now = Date.now();
     let role: "primary" | "moderator" = "moderator";
-    if (!state.primaryClientId) { state.primaryClientId = clientId; state.epoch++; state.leaseUntil = now + 45_000; role = "primary"; }
-    else if (state.primaryClientId === clientId) { state.leaseUntil = now + 45_000; role = "primary"; }
+    if (!state.primaryClientId || state.leaseUntil <= now || state.primaryClientId === clientId) {
+      // Each document join is a new epoch, even for a reused sessionStorage ID.
+      // A delayed release/heartbeat from the previous document cannot affect it.
+      const replacing = state.primaryClientId !== clientId || state.leaseUntil <= now;
+      state.primaryClientId = clientId; state.epoch++; state.leaseUntil = now + 45_000; role = "primary";
+      if (replacing) { state.desired = { ...state.desired, onAir: false, preview: false, videoDeviceId: null, audioDeviceId: null, outputDeviceId: null, deviceRevision: 0 }; state.actual = null; }
+    }
     all[room] = state; await save(all);
     return { state, role };
   });
@@ -54,7 +59,7 @@ export async function claimStudio(room: string, clientId: string) {
 export async function heartbeatStudio(room: string, clientId: string, epoch: number, actual?: Record<string, unknown>) {
   return serialize(async () => {
     const all = await load(), state = all[room];
-    if (!state || state.primaryClientId !== clientId || state.epoch !== epoch) return null;
+    if (!state || state.primaryClientId !== clientId || state.epoch !== epoch || state.leaseUntil <= Date.now()) return null;
     state.leaseUntil = Date.now() + 45_000;
     if (actual && Object.keys(actual).length <= 32) {
       const previous = state.actual;

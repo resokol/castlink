@@ -1,3 +1,4 @@
+import { readTrackStats } from "./media-stats";
 import { guestRouteCaptureConstraints } from "./guest-route-capture";
 import { guestCameraSource } from "./guest-camera-source";
 import { RoomEvent, Track, type LocalVideoTrack, type Room, type TrackPublishOptions, type VideoCaptureOptions } from "livekit-client";
@@ -20,6 +21,30 @@ function assertSupported(codec: StudioVideoCodec) {
 }
 function assertPublished(track: LocalVideoTrack | undefined, codec: StudioVideoCodec) {
   if (track?.codec !== codec) throw new Error(`Не удалось согласовать кодек ${codec.toUpperCase()} с сервером для камеры гостя.`);
+}
+/** Verify primary sender RTP rather than merely the codec requested in publish options.
+ * A muted camera has no active RTP, so only verify negotiation in that case. */
+async function confirmCameraCodec(track: LocalVideoTrack, codec: StudioVideoCodec, valid: () => boolean) {
+  assertPublished(track, codec);
+  if (track.isMuted || typeof track.getRTCStatsReport !== "function") return;
+  const deadline = Date.now() + 8000;
+  let actual = "";
+  while (valid() && Date.now() < deadline) {
+    try {
+      const report = await readTrackStats(track, "getRTCStatsReport", Math.min(1500, Math.max(1, deadline - Date.now()))) as RTCStatsReport | undefined;
+      const observed = new Set<string>();
+      report?.forEach(stat => {
+        if (stat.type !== "outbound-rtp" || (stat.kind ?? stat.mediaType) !== "video" || !(stat.framesEncoded > 0 || stat.packetsSent > 0)) return;
+        const mime = report.get(stat.codecId)?.mimeType as string | undefined;
+        if (mime && isStudioVideoCodec(mime.toLowerCase().replace("video/", ""))) observed.add(mime.toLowerCase().replace("video/", ""));
+      });
+      if (observed.size) actual = [...observed].join(", ");
+      if (observed.size === 1 && observed.has(codec) && valid()) return;
+    } catch { /* Bounded retries tolerate negotiation/statistics startup. */ }
+    if (valid() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  if (!valid()) throw new Error("Смена кодека отменена из-за переподключения");
+  throw new Error(`RTP не подтвердил кодек ${codec.toUpperCase()}: ${actual ? "фактически " + actual.toUpperCase() : "нет исходящих кадров"}`);
 }
 export function guestCameraPublishOptions(room: Room, codec: StudioVideoCodec, prior: TrackPublishOptions = {}): TrackPublishOptions {
   return { ...prior, source: Track.Source.Camera, videoCodec: codec, simulcast: codec !== "av1" && codec !== "vp9",
@@ -86,10 +111,11 @@ export function switchGuestCameraCodec(room: Room, codec: StudioVideoCodec, isCu
     const publication = room.localParticipant.getTrackPublication(Track.Source.Camera);
     const participantSid = room.localParticipant.sid;
     const track = publication?.track as LocalVideoTrack | undefined;
-    if (!track || track.codec === codec) return true;
+    if (!track) return true;
     const prior = { ...publication!.options, videoCodec: guestVideoCodec(track.codec) };
     const currentTrack = () => room.localParticipant.getTrackPublication(Track.Source.Camera)?.track;
     const valid = () => isCurrent() && room.state === "connected" && room.localParticipant.sid === participantSid;
+    if (track.codec === codec) { await confirmCameraCodec(track, codec, valid); return valid(); }
     const cleanup = async () => {
       if (room.localParticipant.sid === participantSid && currentTrack() === track) await room.localParticipant.unpublishTrack(track, false).catch(() => undefined);
       if (currentTrack() !== track) track.stop();
@@ -99,16 +125,16 @@ export function switchGuestCameraCodec(room: Room, codec: StudioVideoCodec, isCu
       if (!valid()) { if (currentTrack() !== track) track.stop(); return false; }
       await room.localParticipant.publishTrack(track, guestCameraPublishOptions(room, codec, prior));
       if (!valid()) throw new Error("Смена кодека отменена из-за переподключения");
-      assertPublished(track, codec);
-      return true;
+      await confirmCameraCodec(track, codec, valid);
+      return valid();
     } catch (cause) {
       // Full reconnect may restore this same SDK track under a new SID. The old
       // command owns only the original publication, never that restored camera.
       if (room.localParticipant.sid !== participantSid) { if (currentTrack() !== track) track.stop(); throw cause; }
       if (room.localParticipant.getTrackPublication(Track.Source.Camera)?.track === track) await room.localParticipant.unpublishTrack(track, false).catch(() => undefined);
       if (valid()) {
-        try { await room.localParticipant.publishTrack(track, prior); if (!valid()) await cleanup(); else assertPublished(track, guestVideoCodec(prior.videoCodec)); }
-        catch { await cleanup(); }
+        try { await room.localParticipant.publishTrack(track, prior); if (!valid()) await cleanup(); else await confirmCameraCodec(track, guestVideoCodec(prior.videoCodec), valid); }
+        catch (rollbackError) { await cleanup(); if (valid()) throw new Error(`${cause instanceof Error ? cause.message : String(cause)}; не удалось восстановить предыдущий кодек: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`); }
       } else if (currentTrack() !== track) track.stop();
       throw cause;
     }

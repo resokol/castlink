@@ -3,6 +3,7 @@ import { remotePcOutputMatches } from '@/lib/remote-pc-sources';
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { ConnectionState, DisconnectReason, Room, RoomEvent, Track, VideoQuality, type Participant, type RemoteParticipant, type RemoteTrack, type TrackPublication } from "livekit-client";
+import { reportBrowserError } from "@/lib/browser-errors";
 import { createOutputTrackBindings } from "@/lib/output-track-bindings";
 import { createSlotOutputController, type SlotOutputSnapshot } from "@/lib/slot-output-controller";
 import { getLiveKitUrl } from "@/lib/livekit-url";
@@ -28,7 +29,7 @@ function Output(){
   document.documentElement.classList.add("studiolink-output-document");
   const access=new URLSearchParams(window.location.hash.slice(1)).get("access")||"",client=crypto.randomUUID(),room=new Room({adaptiveStream:false,dynacast:false});
   setRotationRoom(room);
-  const bindings=createOutputTrackBindings(()=>video.current,()=>audio.current),abort=new AbortController();
+  const bindings=createOutputTrackBindings(()=>video.current,()=>audio.current,()=>reportBrowserError("error",new Error("Slot video renderer stalled while RTP decoder advanced; local rebind"))),abort=new AbortController();
   const receivers=new Map<Track.Kind,OutputReceiver>();
   const controller=createSlotOutputController({
    attach(track){
@@ -207,6 +208,7 @@ function Output(){
   const poll=async()=>{
    // vMix/CEF may support AbortController without AbortSignal.any or timeout.
    inspectReceivers();
+   if(canPlay())void bindings.inspectVideoPlayback();
    const generation=recoveryGeneration;
    const request=new AbortController(),cancel=()=>request.abort(),timeout=setTimeout(cancel,8000);
    abort.signal.addEventListener("abort",cancel,{once:true});

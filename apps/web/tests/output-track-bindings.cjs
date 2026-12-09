@@ -17,6 +17,12 @@ assert.equal(bind.attach(camera),true);assert.equal(bind.attach(mic),true);
 const first=video.element;
 for(let i=0;i<100;i++){assert.equal(bind.attach(camera),false);assert.equal(bind.attach(mic),false);}
 assert.equal(camera.attaches,1);assert.equal(video.element,first);assert.equal(first.muted,true);assert.equal(first.playsInline,true);
+// LiveKit can retain the wrapper while replacing the underlying MediaStreamTrack.
+const nativeA={readyState:'live'},nativeB={readyState:'live'};
+camera.mediaStreamTrack=nativeA;first.srcObject={getTracks:()=>[nativeA]};
+camera.mediaStreamTrack=nativeB;
+assert.equal(bind.attach(camera),true,'new native track under same SDK wrapper must replace the stale element');
+assert.notEqual(video.element,first);
 const replacement=track('video');bind.attach(replacement);bind.detach(camera);
 assert.equal(video.element.srcObject.active,true,'late unsubscribe cannot erase replacement');assert.equal(mic.detaches,0,'video replacement does not interrupt audio');
 bind.clear();bind.clear();assert.equal(camera.elements.size,0);assert.equal(replacement.elements.size,0);assert.equal(mic.elements.size,0);
@@ -57,4 +63,20 @@ console.log('PASS: 100 redundant events -> 1 attachment, 100 republish cycles le
   assert.equal(b.inspectAudio().lastRecoveryReason,'manual');assert.equal(b.inspectAudio().recoveryAttempts,11);b.clear();
   console.log('PASS: paused playback recovery, healthy no-restart, one inflight play, three-attempt bound, retry reset, cleanup race');
   console.log('PASS: hanging play deadline, bounded retry budget, retry after timeout, harmless late completion');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+
+(async()=>{
+ const boxVideo=box(),b=createOutputTrackBindings(()=>boxVideo,()=>null),t=track('video');
+ t.mediaStreamTrack={readyState:'live',muted:false};
+ let decoded=0,presented=0;
+ t.getRTCStatsReport=async()=>new Map([['video',{type:'inbound-rtp',kind:'video',framesDecoded:decoded}]]);
+ const attach=t.attach.bind(t);
+ t.attach=()=>{const el=attach();el.readyState=4;el.getVideoPlaybackQuality=()=>({totalVideoFrames:presented,droppedVideoFrames:0});return el;};
+ b.attach(t);
+ for(let i=0;i<10;i++){await b.inspectVideoPlayback();}assert.equal(t.attaches,1,'network starvation does not restart decoder');
+ for(let i=0;i<10;i++){decoded++;presented++;await b.inspectVideoPlayback();}assert.equal(t.attaches,1,'healthy rendered frames stay attached');
+ for(let i=0;i<4;i++){decoded++;await b.inspectVideoPlayback(false);}assert.equal(t.attaches,1,'hidden SFU fallback is not restarted');
+ for(let i=0;i<4;i++){decoded++;await b.inspectVideoPlayback();}assert.equal(t.attaches,2,'decoded frames advance but renderer does not: local video-only rebind');
+ for(let i=0;i<30;i++){decoded++;await b.inspectVideoPlayback();}assert.equal(t.attaches,3,'recovery budget bounded per native track');
+ b.clear();console.log('PASS: video playback watchdog distinguishes local renderer stall from RTP starvation, bounded two rebinds');
 })().catch(e=>{console.error(e);process.exitCode=1;});

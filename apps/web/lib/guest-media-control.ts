@@ -9,7 +9,7 @@ export type GuestMediaSettingsState = { cameraCapture?: GuestCameraCapture; actu
 const validGain = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 200;
 const validListenGain = (value: unknown) => validGain(value) && value <= 100;
 const validCodec = isStudioVideoCodec;
-export type GuestMediaSettingsCommand = { id: string; participantSid: string; issuedAt: number; expiresAt: number; patch: GuestMediaSettingsPatch };
+export type GuestMediaSettingsCommand = { id: string; participantSid: string; issuedAt: number; expiresAt: number; receivedAt?: number; patch: GuestMediaSettingsPatch };
 
 export function parseGuestMediaSettingsPatch(value: unknown): GuestMediaSettingsPatch | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;

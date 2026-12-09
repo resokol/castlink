@@ -74,7 +74,15 @@ async function handle(request: NextRequest, body: Record<string, unknown>) {
     const failedOriginalSession = typeof body.error === "string" && !!body.error && typeof body.commandId === "string" && !!entry.command?.patch.connectionRoute && entry.command.id === body.commandId && body.participantSid === entry.command.participantSid;
     if (!state || body.participantSid !== participant.sid && !failedOriginalSession) return new NextResponse(null, { status: 409 });
     if (body.commandId !== undefined) {
+      // HTTP may lose the response after committing the ACK. Accept the same
+      // completed ID for this exact session without overwriting newer state.
+      if (entry.result?.id === body.commandId && entry.participantSid === body.participantSid && participant.sid === body.participantSid) return NextResponse.json({ ok: true });
       if (typeof body.commandId !== "string" || entry.command?.id !== body.commandId || entry.command.expiresAt <= Date.now()) return NextResponse.json({ error: "Команда уже устарела" }, { status: 409 });
+      if (body.phase === "received") {
+        if (entry.command.participantSid !== participant.sid || body.participantSid !== participant.sid || !entry.command.patch.videoCodec) return new NextResponse(null, { status: 409 });
+        entry.command.receivedAt ??= Date.now();
+        return NextResponse.json({ ok: true });
+      }
       let error = typeof body.error === "string" ? body.error.slice(0, 300) : undefined;
       const requestedCapture = entry.command.patch.cameraCapture;
       if (!error && requestedCapture && (state.cameraCaptureSupported !== true || !state.cameraCapture || (["mode", "resolution", "frameRate"] as const).some(field => state.cameraCapture![field] !== requestedCapture[field]) || state.videoEnabled !== false && !state.actualCameraCapture)) error = "Гость не подтвердил параметры захвата камеры";
@@ -86,7 +94,10 @@ async function handle(request: NextRequest, body: Record<string, unknown>) {
     }
     entry.state = state; entry.participantSid = String(body.participantSid);
     if (body.participantSid === participant.sid && !body.error) rememberGuestSessionSettings(studioId, record, identity, metadata, state);
-    return NextResponse.json({ ok: true });
+    // Existing authenticated status polling is a fallback delivery channel if
+    // the reliable data channel missed the codec command. Same ID/SID/deadline.
+    const pending = !body.commandId && entry.command?.patch.videoCodec && entry.command.participantSid === participant.sid && entry.command.expiresAt > Date.now() ? entry.command : undefined;
+    return NextResponse.json({ ok: true, ...(pending ? { command: pending } : {}) });
   }
   if (body.action !== "command") return new NextResponse(null, { status: 400 });
   const patch = parseGuestMediaSettingsPatch(body.patch);

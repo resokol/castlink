@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 const noStore = { "Cache-Control": "no-store" };
 const snapshot = (state: Awaited<ReturnType<typeof readStudioState>>, clientId: string, redactActual = false, canClaim = false) => ({
   canClaim,
-  role: state.primaryClientId === clientId ? "primary" as const : "moderator" as const,
+  role: state.primaryClientId === clientId && state.leaseUntil > Date.now() ? "primary" as const : "moderator" as const,
   epoch: state.epoch, revision: state.revision, desired: redactActual ? { ...state.desired, videoDeviceId: null, audioDeviceId: null, outputDeviceId: null } : state.desired,
   primaryOnline: !!state.primaryClientId && state.leaseUntil > Date.now(), ...(redactActual ? {} : { actual: state.actual ? { ...state.actual, serverNow: Date.now() } : null }),
 });

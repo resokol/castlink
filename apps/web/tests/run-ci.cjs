@@ -7,6 +7,8 @@ const tests = [
   "client-errors.cjs",
   "client-errors-routing.cjs",
   "session-http-bearer.cjs",
+  "node2-17-guest-ack.cjs",
+  "node2-17-studio-lease.cjs",
   "session-http-renewal.cjs",
   "remote-pc-protocol.cjs",
   "remote-pc-state.cjs",
