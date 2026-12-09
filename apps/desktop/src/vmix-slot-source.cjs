@@ -4,7 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { selectSlotPublications } = require('./vmix-slot-tracks.cjs');
 const { selectDirectPublications, createDirectSnapshotReader } = require('./vmix-direct-source.cjs');
 
-function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {}, requestSnapshot, fetcher = fetch }) {
+function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {}, requestSnapshot, fetcher = fetch, now = () => performance.now(), cameraStallMs = 8000 }) {
   const abort = new AbortController();
   const directReader = link.direct && createDirectSnapshotReader(link, fetcher, abort.signal);
   const url = link.apiUrl && new URL(link.apiUrl);
@@ -17,6 +17,7 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
     screen: sdk.TrackSource.SOURCE_SCREENSHARE, screenAudio: sdk.TrackSource.SOURCE_SCREENSHARE_AUDIO,
   };
   let source, snapshot, revision = -1, roomName, pending, state, assignment, rotation = 0, revoked = false, reconnecting = false;
+  let expectsVideo = false;
 
   function publishState(next) {
     if (state !== next) { state = next; onState(next); }
@@ -46,6 +47,7 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
   function reconcile() {
     const available = source?.isConnected && !reconnecting && !abort.signal.aborted;
     const tracks = available ? (link.direct ? selectDirectPublications(link, snapshot, source.remoteParticipants, sources) : selectSlotPublications(snapshot, source.remoteParticipants, sources, link.studioId)) : {};
+    expectsVideo = Boolean(tracks.video && !tracks.video.muted);
     const participant = available && snapshot && source.remoteParticipants.get(link.direct ? link.identity : snapshot.target?.identity);
     publishAssignment(participant && (link.direct || participant.sid === snapshot?.target?.participantSid) ? participant.name || null : null);
     rotation = 0;
@@ -68,32 +70,43 @@ function createSlotSource({ sdk, link, frames, onState, onAssignment = () => {},
     }
     for (const kind of kinds) {
       const track = tracks[kind]?.muted ? undefined : tracks[kind]?.track;
-      if (readers.get(kind)?.track === track) continue;
+      const previous = readers.get(kind);
+      if (previous?.track === track) {
+        // A camera can retain the same publication/track after a native reader
+        // stops delivering decoded frames. Recreate only that local reader.
+        // Screen shares may intentionally emit no new frames in a static scene.
+        if (kind !== 'video' || link.source !== 'camera' || !track || now() - previous.lastFrameAt < cameraStallMs) continue;
+        publishState('connecting');
+      }
       detach(kind);
       if (!track) continue;
       const stream = kind === 'video' ? new sdk.VideoStream(track) : new sdk.AudioStream(track, { sampleRate: 48_000, numChannels: 2 });
-      const binding = { track, reader: stream.getReader() };
+      const binding = { track, reader: stream.getReader(), lastFrameAt: now(), received: false };
       readers.set(kind, binding);
       void (async () => {
         try {
           while (readers.get(kind) === binding && !abort.signal.aborted) {
             const { value, done } = await binding.reader.read();
             if (done || readers.get(kind) !== binding || abort.signal.aborted) break;
+            binding.lastFrameAt = now(); binding.received = true;
             if (kind === 'video') {
               const frame = value.frame.type === sdk.VideoBufferType.I420 ? value.frame : value.frame.convert(sdk.VideoBufferType.I420);
               const encodedAngle = [0, 90, 180, 270][value.rotation] || 0;
               frames.video(frame, (encodedAngle + rotation) % 360);
             } else frames.audio(value.data);
-            publishState('source');
+            // Audio does not prove that the expected video is decoding.
+            if (kind === 'video' || !expectsVideo || readers.get('video')?.received) publishState('source');
           }
         } catch { /* The SDK can end a reader during a track replacement. */ }
         finally { if (readers.get(kind) === binding) detach(kind); }
       })();
     }
-    if (!readers.size) publishState(link.direct ? (participant ? 'connecting' : 'waiting') : (snapshot?.phase === 'assigned' ? 'connecting' : 'waiting'));
+    if (expectsVideo && !readers.get('video')?.received) publishState('connecting');
+    else if (!readers.size) publishState(link.direct ? (participant ? 'connecting' : 'waiting') : (snapshot?.phase === 'assigned' ? 'connecting' : 'waiting'));
   }
 
   const clear = () => {
+    expectsVideo = false;
     for (const kind of kinds) detach(kind);
     subscribed.clear();
   };

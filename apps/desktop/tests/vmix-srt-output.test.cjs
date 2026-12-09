@@ -97,3 +97,25 @@ test('two distinct addresses exchange encrypted SRT Rendezvous over the same UDP
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+test('1080p60 SRT listener emits H.264 with 48 kHz stereo AAC', {skip:!ffmpeg || process.env.CASTLINK_TEST_1080P!=='1',timeout:25000}, async()=>{
+  const port=await ephemeralPort(),directory=mkdtempSync(path.join(tmpdir(),'castlink-srt-hd-')),recording=path.join(directory,'received.ts');
+  const config=normalizeSrt({mode:'listener',address:'127.0.0.1',latencyMs:200,slots:[{id:'hd',port}]});
+  let output,timer,receiver,scheduled=0,accepted=0;
+  try{
+    output=await startSrtOutput({executable:ffmpeg,config,id:'hd',width:1920,height:1080,fps:60,bitrateKbps:8000});
+    const frames=[Buffer.alloc(1920*1080*3/2,96),Buffer.alloc(1920*1080*3/2,128)],pcm=Buffer.alloc(3200);
+    let next=performance.now()+1000/60;
+    function tick(){scheduled++;if(output.writeVideo(frames[scheduled%2]))accepted++;output.writeAudio(pcm);next+=1000/60;timer=setTimeout(tick,Math.max(0,next-performance.now()));}
+    timer=setTimeout(tick,16);
+    receiver=spawn(ffmpeg,['-hide_banner','-loglevel','error','-y','-i','srt://127.0.0.1:'+port+'?mode=caller&latency=200000&connect_timeout=8000','-map','0:v:0','-map','0:a:0','-t','2','-c','copy',recording],{stdio:['ignore','ignore','pipe']});
+    let errors='';receiver.stderr.on('data',data=>errors+=data);
+    const [code]=await once(receiver,'exit');assert.equal(code,0,errors);
+    const info=spawnSync(process.env.CASTLINK_TEST_FFPROBE||'ffprobe',['-v','error','-show_entries','stream=codec_name,width,height,r_frame_rate,sample_rate,channels','-of','json',recording],{encoding:'utf8'});
+    assert.equal(info.status,0,info.stderr);
+    const [v,a]=JSON.parse(info.stdout).streams;
+    assert.deepEqual([v.codec_name,v.width,v.height,v.r_frame_rate],['h264',1920,1080,'60/1']);assert.deepEqual([a.codec_name,a.sample_rate,a.channels],['aac','48000',2]);
+    assert.ok(accepted>=120,'at least two seconds of frame writes accepted');
+    console.log('SRT 1080p60 actual received metadata; scheduled',scheduled,'accepted',accepted);
+  }finally{clearTimeout(timer);receiver?.kill();await output?.stop();rmSync(directory,{recursive:true,force:true});}
+});

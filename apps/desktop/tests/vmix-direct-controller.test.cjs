@@ -35,6 +35,7 @@ test('two independent camera outputs toggle and stop without the slots panel', a
     assert.deepEqual(status(event), { [ka]: 'source', [kb]: 'source' });
     assert.equal(workers[0].options.direct, true);
     assert.equal(workers[0].options.mode, 'ndi');
+    assert.equal(workers[0].options.fps, 60, 'quick NDI output supports native 60 fps sources');
     toggle(event, { url: a, name: 'First' });
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(status(event), { [kb]: 'source' });

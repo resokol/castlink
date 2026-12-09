@@ -28,6 +28,7 @@ port.on('message', event => {
       ...options, link: options.direct ? parseDirectLink(options.link, options.origin) : parseSlotLink(options.link, options.origin),
       onState: state => port.postMessage({ state }),
       onAssignment: assignment => port.postMessage({ assignment }),
+      onMetrics: metrics => port.postMessage({ metrics }),
       fetcher: (url, init) => net.fetch(url, init),
     });
   });

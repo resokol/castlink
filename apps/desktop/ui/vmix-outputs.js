@@ -20,7 +20,7 @@
   const rows = new Map();
   const roles = {listener:'Caller', caller:'Listener', rendezvous:'Rendezvous'};
   const stateKeys = {waiting:'waiting', connecting:'connecting', source:'sourceAvailable', unavailable:'unavailable', revoked:'revoked', restarting:'restarting', error:'outputError'};
-  let locale = 'ru', running = false, busy = false, ready = false, savedEncryption = false, paths = {}, statuses = {}, assignments = {}, errorKey = '';
+  let locale = 'ru', running = false, busy = false, ready = false, savedEncryption = false, paths = {}, statuses = {}, assignments = {}, metrics = {}, errorKey = '';
   let ndiInterfaces = [];
   const t = key => copy[locale][key] || key;
   const bytes = value => new TextEncoder().encode(value).length;
@@ -50,7 +50,8 @@
     const name = element('span', 'slot-name');
     const assignment = element('span', 'assignment');
     const status = element('span', 'status'); status.title = t('sourceNote');
-    slotCopy.append(name, assignment, status); identity.append(enabled, slotCopy);
+    const diagnostic = element('span', 'slot-diagnostic'); diagnostic.hidden = true;
+    slotCopy.append(name, assignment, status, diagnostic); identity.append(enabled, slotCopy);
     const sourceLabel = element('label', 'source-field');
     const sourceCaption = element('span', 'mobile-label', t('source'));
     const source = element('select');
@@ -65,7 +66,7 @@
     const stream = field(t('streamId'), 'text'); stream.wrapper.className = 'stream-field'; stream.input.value = saved?.streamId || ''; stream.input.autocomplete = 'off'; stream.input.spellcheck = false;
     endpoints.append(port.wrapper, stream.wrapper); receiver.append(outputName, meta, endpoints);
     node.append(identity, sourceLabel, receiver);
-    const row = {node, slot, enabled, name, assignment, status, source, sourceCaption, outputName, meta, endpoints, port, stream};
+    const row = {node, slot, enabled, name, assignment, status, diagnostic, source, sourceCaption, outputName, meta, endpoints, port, stream};
     enabled.addEventListener('change', () => { if ([...rows.values()].filter(row => row.enabled.checked).length > 4) { enabled.checked = false; showError('slotsError'); } else showError(''); render(); });
     for (const input of [source, port.input, stream.input]) input.addEventListener('input', render);
     return row;
@@ -148,6 +149,11 @@
       row.status.dataset.state = active && state === 'error' ? 'error' : active && running ? state || 'waiting' : 'stopped';
       row.status.textContent = t(!active ? 'notSelected' : state === 'error' ? 'outputError' : !running ? 'stopped' : stateKeys[state] || 'waiting');
       row.status.title = t('sourceNote');
+      const m = metrics[row.slot.id]; row.diagnostic.hidden = !running || !m;
+      if (m) {
+        const labels = locale === 'ru' ? ['Вход','Выход','повторы','пропуски','пустой звук'] : locale === 'zh-CN' ? ['输入','输出','重复','跳过','静音'] : ['In','Out','repeats','missed','silence'];
+        row.diagnostic.textContent = `${labels[0]} ${m.inputFps} FPS · ${m.width ?? '—'}×${m.height ?? '—'} · ${labels[1]} ${m.outputFps} FPS · ${labels[2]} ${m.repeated} · ${labels[3]} ${m.missedTicks + m.videoRejected} · ${labels[4]} ${Math.round(m.audioSilenceMs)} ms`;
+      }
       row.outputName.textContent = isSrt ? 'CastLink — ' + name : row.slot.nativeName || 'CastLink-' + row.slot.id;
       let host = (rendezvous ? $('local-address') : $('address')).value.trim();
       if (['', '0.0.0.0', '::'].includes(host)) host = t('castlinkIp');
@@ -206,6 +212,7 @@
     if (value.paths) paths = {...paths, ...value.paths};
     if (typeof value.running === 'boolean') running = value.running;
     if (value.statuses) statuses = value.statuses;
+    if (value.metrics) metrics = value.metrics;
     render();
   }
   $('locale').addEventListener('change', () => { locale = $('locale').value; renderNdiInterfaces(); render(); });
@@ -238,7 +245,7 @@
     if (issue) { showError(issue); if (issue === 'pathError') $('pick-runtime').closest('details').open = true; return; }
     busy = true; showError(''); render();
     try {
-      if (wasRunning) { await api.stop(); running = false; statuses = {}; }
+      if (wasRunning) { await api.stop(); running = false; statuses = {}; metrics = {}; }
       else {
         const result = await api.start(config);
         if (!result?.ok) showError(result?.error === 'VMIX_NDI_INTERFACE' ? 'ndiInterfaceError' : result?.error === 'VMIX_NDI_CONFIG' ? 'ndiConfigError' : 'startError');

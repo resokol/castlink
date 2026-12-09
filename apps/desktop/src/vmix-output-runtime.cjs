@@ -13,11 +13,11 @@ async function openOutput(options) {
 }
 
 async function startVmixSlot(options) {
-  const { link, width, height, fps, onState, retryMs = 1000, pollMs = 1000,
+  const { link, width, height, fps, onState, onMetrics = () => {}, retryMs = 1000, pollMs = 1000,
     createOutput = openOutput, createSource = createSlotSource } = options;
   let current, restarting, retryTimer, pollTimer, closed = false, sourceState = 'waiting';
   const frames = createSlotFrames({ width, height, fps, sink: {
-    writeVideo: frame => current?.writeVideo(frame), writeAudio: samples => current?.writeAudio(samples),
+    writeVideo: frame => current ? current.writeVideo(frame) : false, writeAudio: samples => current ? current.writeAudio(samples) : false,
   } });
   function retryOutput() {
     if (closed || retryTimer) return;
@@ -52,13 +52,25 @@ async function startVmixSlot(options) {
     throw error;
   }
   const framePeriod = 1000 / fps;
-  let frameTimer, deadline = performance.now() + framePeriod;
+  let frameTimer, deadline = performance.now() + framePeriod, lastMetricsAt = performance.now(), previousMetrics = frames.metrics(), missedTicks = 0;
+  function reportMetrics(now) {
+    if (now - lastMetricsAt < 2000) return;
+    const next = frames.metrics(), elapsed = (now - lastMetricsAt) / 1000;
+    const delta = key => Math.max(0, next[key] - previousMetrics[key]);
+    const metric = { inputFps: delta('received') / elapsed, outputFps: delta('sent') / elapsed, width: next.width, height: next.height,
+      videoAgeMs: next.videoAgeMs, repeated: delta('repeated'), black: delta('black'), superseded: delta('superseded'),
+      videoRejected: delta('videoRejected'), audioRejected: delta('audioRejected'), missedTicks,
+      audioDroppedMs: delta('audioDroppedBytes') / 192, audioSilenceMs: delta('audioSilenceBytes') / 192 };
+    previousMetrics = next; lastMetricsAt = now; missedTicks = 0;
+    try { onMetrics(metric); } catch { /* Diagnostics must not stop output. */ }
+  }
   function scheduleFrame() {
     frameTimer = setTimeout(() => {
       frames.write();
       const now = performance.now();
       deadline += framePeriod;
-      if (deadline <= now) deadline += Math.ceil((now - deadline + 0.01) / framePeriod) * framePeriod;
+      if (deadline <= now) { const skipped = Math.ceil((now - deadline + 0.01) / framePeriod); missedTicks += skipped; deadline += skipped * framePeriod; }
+      reportMetrics(now);
       if (!closed) scheduleFrame();
     }, Math.ceil(deadline - performance.now()));
   }

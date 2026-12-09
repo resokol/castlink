@@ -64,7 +64,7 @@ function createDirectNdiController({ client, ipcMain, utilityProcess, trustedOri
     worker.once('spawn', () => {
       if (outputs.get(link.key) !== output || output.state === 'stopping') return;
       worker.postMessage({ action: 'start', options: { direct: true, mode: 'ndi', origin, link: value.url,
-        id: link.key, name, width: 1920, height: 1080, fps: 30, bitrateKbps: 8000 } });
+        id: link.key, name, width: 1920, height: 1080, fps: 60, bitrateKbps: 8000 } });
     });
     emit();
     return status();

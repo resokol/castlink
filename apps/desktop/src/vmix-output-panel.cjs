@@ -6,6 +6,7 @@ const { buildVmixSlotJobs, nativeSlotName } = require('./vmix-output-jobs.cjs');
 const { listNdiInterfaces, createNdiWorkerEnvironment } = require('./vmix-ndi-network.cjs');
 const { parseSlotLink } = require('./vmix-slot-tracks.cjs');
 const { isClientEvent } = require('./ipc-policy.cjs');
+const { sanitizeOutputMetrics } = require('./vmix-output-metrics.cjs');
 
 const messages = ['waiting', 'connecting', 'source', 'unavailable', 'revoked', 'restarting', 'error'];
 
@@ -38,8 +39,8 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
     if (typeof file === 'string' && path.isAbsolute(file) && fs.existsSync(file)) paths[mode] = file;
   }
   let panel, descriptors = [], origin, savedConfig, power = false, stopping, disposed = false;
-  let statuses = {}, assignments = {};
-  function status() { return { running: power || Boolean(stopping), statuses: { ...statuses }, assignments: { ...assignments } }; }
+  let statuses = {}, assignments = {}, metrics = {};
+  function status() { return { running: power || Boolean(stopping), statuses: { ...statuses }, assignments: { ...assignments }, metrics: { ...metrics } }; }
   function save() {
     if (!profile) return;
     try {
@@ -73,7 +74,7 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
     power = false;
     const active = [...workers.values()];
     workers.clear();
-    statuses = {};
+    statuses = {}; metrics = {};
     if (!active.length) { emit(); return Promise.resolve(); }
     stopping = Promise.all(active.map(stopWorker)).finally(() => { stopping = undefined; emit(); });
     return stopping;
@@ -92,7 +93,7 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
       descriptors = requested;
       origin = requestedOrigin;
       assignments = {};
-      statuses = {};
+      statuses = {}; metrics = {};
       savedConfig = localSettings.origin === origin ? localSettings.config : undefined;
     }
     const window = new BrowserWindow({ width: 1040, height: 850, minWidth: 490, minHeight: 460, parent: client,
@@ -161,7 +162,7 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
       save();
       power = true;
       assignments = {};
-      statuses = {};
+      statuses = {}; metrics = {};
       const readiness = [];
       for (const job of jobs) {
         const network = mode === 'ndi' && ndiAddress
@@ -188,6 +189,7 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
             statuses[job.id] = value.state;
             if (value.state === 'error') finishStartup(value.code || 'VMIX_START');
           }
+          else if (value?.metrics) { const sample = sanitizeOutputMetrics(value.metrics); if (!sample) return; metrics[job.id] = sample; }
           else if (value?.assignment === null || typeof value?.assignment === 'string') {
             const assignment = value.assignment?.slice(0, 120) || null;
             if (assignment === assignments[job.id]) return;
@@ -200,7 +202,7 @@ function createVmixOutputPanel({ client, ipcMain, BrowserWindow, utilityProcess,
           finishStartup('VMIX_START');
           if (workers.get(job.id) !== worker) return;
           workers.delete(job.id);
-          statuses[job.id] = 'error';
+          statuses[job.id] = 'error'; delete metrics[job.id];
           assignments[job.id] = null;
           power = workers.size > 0;
           emit();

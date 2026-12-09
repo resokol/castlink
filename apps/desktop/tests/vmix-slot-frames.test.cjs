@@ -56,3 +56,19 @@ test('odd I420 screen dimensions replace the previous image and accept a quarter
   assert.equal(delivered[0][0], 47);
   assert.deepEqual([...delivered[1].subarray(0, 4)], [196, 197, 198, 199]);
 });
+
+test('native metrics distinguish decoded input from emitted duplicate and black frames', () => {
+  let time=0, reject=false;
+  const slot=createSlotFrames({width:4,height:4,fps:60,now:()=>time,sink:{writeVideo(){return !reject;},writeAudio(){return !reject;}}});
+  const frame=n=>({width:4,height:4,data:Buffer.alloc(24,n)});
+  slot.write(); // black/silence, no new input
+  slot.video(frame(60));slot.video(frame(61)); // superseded
+  slot.audio(Buffer.alloc(16000,7)); // bounded audio queue
+  slot.write();slot.write();time=250;
+  let m=slot.metrics();
+  assert.equal(m.received,2);assert.equal(m.sent,3);assert.equal(m.black,1);assert.equal(m.repeated,1);assert.equal(m.superseded,1);
+  assert.equal(m.width,4);assert.equal(m.height,4);assert.equal(m.videoAgeMs,250);assert.equal(m.audioDroppedBytes,3200);assert.equal(m.audioSilenceBytes,3200);
+  reject=true;slot.write();m=slot.metrics();
+  assert.equal(m.sent,3);assert.equal(m.videoRejected,1);assert.equal(m.audioRejected,1);
+  slot.clear();assert.equal(slot.metrics().videoAgeMs,null);
+});

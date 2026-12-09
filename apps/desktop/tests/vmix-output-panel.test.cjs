@@ -64,6 +64,10 @@ test('vMix panel uses real slots, safe receiver metadata, native IPC and stable 
     assert.equal(await protocol('NDI').isDisabled(),true);
     await page.evaluate(() => {window.__sourceNode=document.querySelector('.source-field select'); __sourceNode.focus(); __status({running:true,statuses:{'slot-0':'source','slot-1':{state:'revoked'}},assignments:{'slot-0':'Replacement caster','slot-1':null}});});
     assert.equal(await page.locator('.status').first().innerText(),'Source available');
+    await page.evaluate(() => __status({metrics:{'slot-0':{inputFps:30,outputFps:60,width:1920,height:1080,videoAgeMs:20,repeated:60,black:0,superseded:0,videoRejected:0,audioRejected:0,missedTicks:1,audioDroppedMs:0,audioSilenceMs:20}}}));
+    assert.match(await page.locator('.slot-copy .slot-diagnostic').first().innerText(), /In 30 FPS.*Out 60 FPS.*repeats 60/);
+    assert.equal(await page.evaluate(() => document.querySelector('.source-field select')===__sourceNode),true);
+
     assert.equal(await page.locator('.assignment').first().innerText(),'Replacement caster');
     assert.equal(await page.locator('.assignment').nth(1).innerText(),'No caster assigned');
     assert.equal(await page.locator('.receiver-name').first().innerText(),'CastLink — Caster 1');
