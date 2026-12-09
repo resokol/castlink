@@ -51,11 +51,15 @@ jobs:
         run: |
           $setup = @(Get-ChildItem -LiteralPath $env:PILOT_DIRECTORY -Filter 'CastLink-Rust-Media-Pilot-*-setup.exe')
           if ($setup.Count -ne 1) { throw 'Missing isolated pilot setup' }
-          $process = Start-Process -FilePath $setup[0].FullName -ArgumentList '/S' -Wait -PassThru
+          $process = Start-Process -FilePath $setup[0].FullName -ArgumentList '/S','/currentuser' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Pilot install failed: $($process.ExitCode)" }
           $entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'CastLink Rust Media Pilot')
-          if ($entries.Count -ne 1 -or -not $entries[0].InstallLocation) { throw 'Pilot isolated installation missing' }
-          $root = $entries[0].InstallLocation.Trim('"')
+          if ($entries.Count -ne 1) { throw 'Pilot isolated uninstall registration missing' }
+          # electron-builder writes InstallLocation under its app GUID, not the uninstall entry.
+          $manifest = Get-Content -LiteralPath (Join-Path $env:PILOT_DIRECTORY 'manifest.json') -Raw | ConvertFrom-Json
+          if ($entries[0].DisplayVersion -ne $manifest.version -or $entries[0].UninstallString -notmatch '^"([^"]+)" /currentuser$') { throw 'Unexpected pilot uninstall registration' }
+          $root = Split-Path -Parent $Matches[1]
+          if (-not $root.StartsWith($env:LOCALAPPDATA+'\',[StringComparison]::OrdinalIgnoreCase) -or (Split-Path -Leaf $root) -eq 'CastLink Client') { throw 'Pilot installation is not isolated' }
           $exe = Join-Path $root 'CastLink Rust Media Pilot.exe'
           $worker = Join-Path $root 'resources\vmix\castlink-media-core.exe'
           if (-not (Test-Path -LiteralPath $exe) -or -not (Test-Path -LiteralPath $worker)) { throw 'Installed pilot missing' }
