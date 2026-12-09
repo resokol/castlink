@@ -1,3 +1,4 @@
+import { GUEST_MEDIA_TOKEN_SECONDS } from "../../../lib/guest-token-lifetime";
 import { privateTalkbackForGuest, loadPrivateTalkbackSessions, closePrivateTalkbackSession, serializeTalkback } from "../../../lib/talkback-session";
 import { rememberGuestSessionSettings, readGuestSessionSettings, markGuestSessionDisconnected } from "../../../lib/guest-session-settings";
 import { guestEntrySettings } from "../../../lib/guest-entry-settings";
@@ -205,7 +206,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Не удалось подтвердить право публикации на этой ноде" }, { status, headers: requestHeaders(reqId, { "Cache-Control": "no-store" }) });
   }
   const token = new AccessToken(apiKey, apiSecret, {
-    identity, name, ttl: studioRole && (roomAdmin || serverModerator || scopedModerator) ? "5m" : "2h",
+    identity, name, ttl: role === "guest" ? GUEST_MEDIA_TOKEN_SECONDS : studioRole && (roomAdmin || serverModerator || scopedModerator) ? "5m" : "2h",
     metadata: JSON.stringify({ ...metadata, ...(grant ? { studioAssignmentRevision: grant.assignmentRevision } : {}) }),
   });
   token.addGrant({ roomJoin: true, room: mediaRoom, canPublish,

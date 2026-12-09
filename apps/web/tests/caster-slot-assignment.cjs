@@ -30,13 +30,13 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=req
  assert.equal((await store.readCasterSlot(scope.studioId,second.id)).assignment,null);assert.equal((await admissions.readGuestAdmission(scope.studioId,b.id)).state,'admitted');assert.equal(participants.size,2);assert.deepEqual(removed,[],'slots never remove room participants');
  const feature=load('../lib/server-feature-store.ts');
  await feature.updateServerFeatureState('guest_admissions',scope.studioId,()=>({schemaVersion:1,sessions:{}}),data=>{
-  for(let i=0;i<512;i++)data.sessions['expired-'+i]={...a,id:'expired-'+i,identity:'guest-expired-'+i,state:'closed',expiresAt:Date.now()-1,lastSeen:Date.now()-3*3600000};
-  data.sessions.recent={...a,id:'recent',identity:'guest-recent',state:'closed',lastSeen:Date.now(),expiresAt:Date.now()+60000};return data;
+  for(let i=0;i<512;i++)data.sessions['expired-'+i]={...a,id:'expired-'+i,identity:'guest-expired-'+i,state:'closed',expiresAt:Date.now()-1,lastSeen:Date.now()-25*3600000};
+  data.sessions.recent={...a,id:'recent',identity:'guest-recent',state:'closed',lastSeen:Date.now()-3*3600000,expiresAt:Date.now()-1};return data;
  });
  const extra=await admissions.adoptGuestAdmission(scope,{identity:'guest-new',sid:'SID-new',name:'New',roomVersion:a.roomVersion,mediaSessionId:'new-session'});
  assert.equal(extra.identity,'guest-new','expired history cannot permanently exhaust adoption store');
  assert.equal((await admissions.readGuestAdmission(scope.studioId,a.id)).state,'admitted','active routing session retained');
- assert.equal((await admissions.readGuestAdmission(scope.studioId,'recent')).state,'closed','recent kick tombstone retained');
+ assert.equal((await admissions.readGuestAdmission(scope.studioId,'recent')).state,'closed','kick tombstone retained beyond old 2h limit');
  console.log('PASS routing only: assign/move/replace, authenticated reconnect, release/CAS and bounded history');
  }finally{await fs.rm(root,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

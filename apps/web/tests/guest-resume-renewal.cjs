@@ -9,7 +9,7 @@ const tab = new Map(), durable = new Map();
 const store = values => ({ getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) });
 const now = Math.floor(Date.now() / 1000);
 const jwt = (identity, exp) => 'header.' + Buffer.from(JSON.stringify({ iss: 'test', sub: identity, exp, video: { room: 'tenant-one/one' }, metadata: JSON.stringify({ studioId: 'tenant-one', roomDisplayName: 'one', role: 'guest' }) })).toString('base64url') + '.signature';
-const source = jwt('guest-one', now + 110), fresh = jwt('guest-one', now + 7200);
+const source = jwt('guest-one', now + 10*60), fresh = jwt('guest-one', now + 86400);
 const key = resume.guestResumeKey('tenant-one', 'one');
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 const makeRoom = () => Object.assign(new EventEmitter(), { state: 'connected', localParticipant: { identity: 'guest-one', name: 'Guest', trackPublications: new Map() }, remoteParticipants: new Map() });
@@ -29,7 +29,7 @@ const makeRoom = () => Object.assign(new EventEmitter(), { state: 'connected', l
   stop = startRoomTelemetry(room, 'one', source); await settle();
   assert.equal(renewals, 1, 'same Room retry uses its accepted fresh token instead of the old initial token');
   stop(); stop = undefined; await settle();
-  const oldNow = Date.now; Date.now = () => (now + 120) * 1000;
+  const oldNow = Date.now; Date.now = () => (now + 2*3600+120) * 1000;
   try {
    let sent;
    const resumed = await resume.requestGuestSession({ studioId: 'tenant-one', room: 'one', name: 'Guest', storage: resume.guestResumeStorage(), claim: async () => true, fetcher: async (url, options) => {

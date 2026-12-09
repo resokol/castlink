@@ -1,3 +1,4 @@
+import { GUEST_MEDIA_TOKEN_MS } from "./guest-token-lifetime";
 import { randomUUID } from "node:crypto";
 import { readAccess, signAccess } from "./access";
 import { readServerFeatureState, updateServerFeatureState } from "./server-feature-store";
@@ -9,7 +10,7 @@ const waitingLifetime=15*60000,activeLifetime=30*86400000;
 function pruneSessions(data:State){
  const now=Date.now();
  // Retain revoked identities for the maximum room JWT lifetime.
- for(const [id,item]of Object.entries(data.sessions))if((item.state==="closed"||item.expiresAt<now)&&item.lastSeen+2*3600000<now)delete data.sessions[id];
+ for(const [id,item]of Object.entries(data.sessions))if((item.state==="closed"||item.expiresAt<now)&&item.lastSeen+GUEST_MEDIA_TOKEN_MS<now)delete data.sessions[id];
  for(const [id,item]of Object.entries(data.legacyIdentities||{}))if(item.expiresAt<now)delete data.legacyIdentities![id];
 }
 function checked(value:State){if(value?.schemaVersion!==1||!value.sessions||Array.isArray(value.sessions))throw new Error("Invalid admission storage");return value;}
@@ -58,6 +59,6 @@ export async function adoptGuestAdmission(scope:SlotScope,input:{identity:string
   const existing=Object.values(data.sessions).find(s=>sameSlotScope(s.scope,scope)&&s.identity===input.identity&&(input.mediaSessionId?s.mediaSessionId===input.mediaSessionId:s.legacyParticipantSid===input.sid)&&s.roomVersion===input.roomVersion&&s.state==="admitted");if(existing){result=existing;return data;}
   if(Object.keys(data.sessions).length>=512)throw new Error("Очередь ожидания заполнена");
   result={id:randomUUID(),scope:{...scope},identity:input.identity,clientSessionId:randomUUID(),name:input.name,version:randomUUID(),generation:1,roomVersion:input.roomVersion,state:"admitted",expiresAt:Date.now()+activeLifetime,lastSeen:Date.now(),legacyParticipantSid:input.sid,...(input.mediaSessionId?{mediaSessionId:input.mediaSessionId}:{})};data.sessions[result.id]=result;
-  data.legacyIdentities??={};data.legacyIdentities[result.id]={...structuredClone(result),state:"closed",expiresAt:Date.now()+2*3600000};return data;
+  data.legacyIdentities??={};data.legacyIdentities[result.id]={...structuredClone(result),state:"closed",expiresAt:Date.now()+GUEST_MEDIA_TOKEN_MS};return data;
  });return result!;
 }

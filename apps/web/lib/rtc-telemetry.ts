@@ -1,4 +1,5 @@
 "use client";
+import { GUEST_MEDIA_RENEWAL_LEAD_MS } from "./guest-token-lifetime";
 import { cacheSfuStats, type TransportHistoryRow } from "./transport-diagnostics";
 
 import { retainSessionHttpBearer, sessionHttpBearer } from "./session-http-bearer";
@@ -97,7 +98,7 @@ export function startRoomTelemetry(room: Room, roomName: string, initialToken: s
     try {
       token = roomTelemetryToken(room, initialToken);
       const expiresAt = tokenExpiresAt(token);
-      if (expiresAt !== null ? expiresAt - Date.now() < 120_000 : Date.now() - tokenAt > 50 * 60_000) {
+      if (expiresAt !== null ? expiresAt - Date.now() < (scope.tokenRole === "guest" ? GUEST_MEDIA_RENEWAL_LEAD_MS : 120_000) : Date.now() - tokenAt > 50 * 60_000) {
         const tokenUrl = studioControl
           ? `/api/token?room=${encodeURIComponent(scope.roomName)}&role=${studioControl.role}&clientId=${encodeURIComponent(studioControl.clientId)}${studioControl.role === "studio-panel" ? `&epoch=${encodeURIComponent(String(studioControl.epoch))}` : ""}`
           : `/api/token?room=${encodeURIComponent(scope.roomName)}&identity=${encodeURIComponent(identity)}&role=${role === "studio" ? "studio-panel" : role}`;

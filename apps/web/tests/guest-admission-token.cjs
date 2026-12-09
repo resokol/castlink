@@ -11,11 +11,11 @@ const{NextRequest}=require('next/server'),{load}=require('./load-typescript.cjs'
   const fresh=await api.GET(request());assert.equal(fresh.status,200,'normal guest enters without a slot or moderator confirmation');
   const first=await fresh.json(),second=await(await api.GET(request())).json();assert.notEqual(first.identity,second.identity,'fresh entries are independent');
   const claims=jwt=>JSON.parse(Buffer.from(jwt.split('.')[1],'base64url'));
-  assert.equal(claims(first.token).video.canPublish,true);assert.equal(claims(first.token).video.room,'A');
+  assert.ok(claims(first.token).exp-Math.floor(Date.now()/1000)>=86395&&claims(first.token).exp-Math.floor(Date.now()/1000)<=86400,'fresh guest media JWT has a 24h lifetime');assert.equal(claims(first.token).video.canPublish,true);assert.equal(claims(first.token).video.room,'A');
   const retention=load('../lib/guest-session-settings.ts');
   retention.rememberGuestSessionSettings('studio-default',{name:'A',slotAssociationId:'room-a'},first.identity,{videoHeight:720,videoMaxBitrateKbps:2500});
   const renewed=await api.GET(request({authorization:'Bearer '+first.token},first.identity));assert.equal(renewed.status,200);
-  const next=await renewed.json();assert.equal(next.identity,first.identity);assert.equal(JSON.parse(claims(next.token).metadata).transferSessionId,JSON.parse(claims(first.token).metadata).transferSessionId);
+  const next=await renewed.json();assert.equal(next.identity,first.identity);assert.ok(claims(next.token).exp-Math.floor(Date.now()/1000)>=86395,'renewal also issues a 24h guest token');assert.equal(JSON.parse(claims(next.token).metadata).transferSessionId,JSON.parse(claims(first.token).metadata).transferSessionId);
   assert.equal(JSON.parse(claims(next.token).metadata).videoHeight,720,'renewal restores staff camera height in signed metadata');
   assert.equal(next.guestSettings.metadata.videoHeight,720,'renewal response restores camera height alongside bitrate');
   assert.equal(JSON.parse(claims(next.token).metadata).videoMaxBitrateKbps,2500);
