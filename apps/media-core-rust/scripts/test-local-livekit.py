@@ -42,10 +42,11 @@ def main():
     parser.add_argument("server", type=Path, help="Path to the test LiveKit server executable")
     outputs=parser.add_mutually_exclusive_group()
     outputs.add_argument("--ndi-fixture", action="store_true", help="Route decoded frames into the native test ABI (Linux)")
+    outputs.add_argument("--omt-fixture", action="store_true", help="Route decoded frames into the native OMT C ABI fixture (Linux)")
     outputs.add_argument("--srt", action="store_true", help="Route decoded frames to an isolated real encrypted SRT receiver")
     args = parser.parse_args()
     server = args.server.resolve(strict=True)
-    features = "livekit-receiver" + (",ndi-output" if args.ndi_fixture else ",srt-output" if args.srt else "")
+    features = "livekit-receiver" + (",ndi-output" if args.ndi_fixture else ",srt-output" if args.srt else ",omt-output" if args.omt_fixture else "")
     # Compile before starting short-lived tokens or an SRT listener.
     subprocess.run(["cargo","test","--locked","--features",features,"--no-run"],
         cwd=Path(__file__).resolve().parents[1],check=True,timeout=600)
@@ -92,6 +93,12 @@ def main():
                     source = Path(__file__).resolve().parents[1] / "tests" / "ndi_fixture.c"
                     subprocess.run(["cc", "-shared", "-fPIC", "-O2", str(source), "-o", str(library)], check=True)
                     env.update(CASTLINK_LOCAL_NDI_FIXTURE=str(library), CASTLINK_NDI_FIXTURE_LOG=str(ndi_log))
+                if args.omt_fixture:
+                    library = Path(directory) / "libomt.so"
+                    omt_log = Path(directory) / "omt-calls.log"
+                    source = Path(__file__).resolve().parents[1] / "tests" / "omt_fixture.c"
+                    subprocess.run(["cc","-shared","-fPIC","-O2",str(source),"-o",str(library)],check=True)
+                    env.update(CASTLINK_LOCAL_OMT_FIXTURE=str(library),CASTLINK_OMT_FIXTURE_LOG=str(omt_log))
                 if args.srt:
                     import shutil
                     ffmpeg = os.environ.get("CASTLINK_TEST_FFMPEG") or shutil.which("ffmpeg")
@@ -121,6 +128,14 @@ def main():
                     assert any(line.endswith(" 1") for line in audio), "No non-silent decoded media entered native audio ABI"
                     assert lines[-2:] == ["stop LocalLiveKit", "destroy"]
                     print(f"Native ABI verified: {len(video)} video calls, {len(audio)} audio calls")
+                if args.omt_fixture:
+                    lines=omt_log.read_text().splitlines()
+                    video=[line for line in lines if line.startswith("video LocalLiveKitOMT 640 360 640 3231564e 60 1")]
+                    audio=[line for line in lines if line.startswith("audio LocalLiveKitOMT 48000 2 800 31415046")]
+                    assert any(int(line.split()[-4])>140 for line in video),"No decoded video entered OMT NV12 ABI"
+                    assert any(line.split()[-2]=="1" for line in audio),"No non-silent decoded audio entered OMT planar ABI"
+                    assert lines[-1]=="stop LocalLiveKitOMT" and "shutdown" not in lines
+                    print(f"OMT native ABI verified: {len(video)} video calls, {len(audio)} audio calls")
                 if args.srt:
                     if srt_receiver.wait(timeout=15)!=0:
                         raise RuntimeError("SRT receiver failed")

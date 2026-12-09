@@ -286,3 +286,6 @@ pub mod output;
 
 #[cfg(feature = "srt-output")]
 pub mod srt;
+
+#[cfg(feature = "omt-output")]
+pub mod omt;

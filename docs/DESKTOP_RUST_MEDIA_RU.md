@@ -244,3 +244,77 @@ local_address,bitrate_kbps`. relay_executable/local_address требуются
   настенным часам или сквозной синхронизации губ.
 - Полный Windows LiveKit→Rust→SRT→vMix, несколько источников,
   контроль re-encode качества и многочасовой soak ещё предстоят.
+
+## Этап 5: OMT output (экспериментальный)
+
+Feature `omt-output` использует официальный C ABI
+[libomt](https://github.com/openmediatransport/libomt) (MIT), проверен
+на релизе OpenMediaTransport v1.0.0.19. Компонент выбирается по
+абсолютному локальному пути, библиотека и libvmx не включаются в код и
+не устанавливаются автоматически. NativeAOT runtime удерживается
+до завершения процесса, поскольку discovery/logging работают глобально.
+`omt_shutdown` не вызывается при остановке отдельного sender.
+
+I420 перепаковывается в NV12; stereo PCM → FPA1 (float planar 32 bit).
+Видеокадр и аудиоблок получают общий монотонный timestamp в 100 ns.
+Для каждого sender есть отдельные native video/audio threads:
+у каждой очереди только один ожидающий пакет плюс один выполняющийся
+вызов. Новый пакет заменяет старый ожидающий; не создаётся растущая
+задержка. В официальном OMTSend v1.0.0.19 разные native locks для
+video/audio; destruction выполняется после завершения обоих потоков.
+Зависший native call может задержать свой worker/stop, но не декодер,
+звук другого вида или соседний слот. Изоляция на уровне процессов и
+watchdog будут добавлены при интеграции UI.
+
+Диагностика различает scheduler/queued ticks и фактические native calls,
+замены в очереди, сумму возвращённых SDK байтов и connections. Последние
+представляют отдельные video/audio соединения, не число получателей.
+Нулевой результат `omt_send` нормален до подключения receiver; SDK
+может также возвращать 0 при внутренних ошибках, поэтому это не гарантия
+доставки. Только независимый приёмник подтверждает реальный сигнал.
+
+```sh
+cd apps/media-core-rust
+cargo test --locked --features livekit-receiver,ndi-output,srt-output,omt-output
+python3 scripts/test-local-livekit.py /path/to/livekit-server --omt-fixture
+```
+
+`--synthetic-omt-probe NAME WIDTH HEIGHT FPS SECONDS ABSOLUTE_LIBRARY_PATH [QUALITY]`
+создаёт только синтетическое тестовое видео/тон.
+QUALITY: 0 (Default, согласование с receiver), 1, 50, 100 (High).
+`--livekit-omt-probe` — JSON stdin как для `--livekit-slot-probe` плюс
+объект `omt` с `name,width,height,fps,library_path,quality` (quality
+необязательное). Не запускать на рабочих комнатах без отдельного
+разрешения. `scripts/omt-windows-loopback.ps1` проверяет независимым
+OMT receiver только уникальный синтетический источник. Использует
+проверенные SHA256 официальных DLL и временные копии; не меняет настройки
+установленного ПО. Сначала пробует DNS-SD, затем прямой URL на
+фактическом TCP-порту исключительно запущенного тестового PID.
+
+### Проверено на 09.12.2026
+
+- C ABI fixture: NV12, FPA1, общий timestamp, quality, lifetime,
+  безопасное поведение без receiver. При искусственном замедлении
+  video call на 75 мс: 13 native video calls и 58 audio calls;
+  соседний sender — 58/58. Буфер видео заменял 44 пакета, звук — 0.
+- Локальный реальный LiveKit 1.13.11 → Rust → OMT ABI fixture:
+  288 native video/audio calls, 0 замен в OMT очередях; декодированное
+  видео и ненулевой звук проверены, reassignment работает.
+- Windows x64: официальные libomt/libvmx v1.0.0.19 на
+  DESKTOP-J85GSE8, отдельная GNU cross-build с `omt-output`.
+  Реальный независимый OMT receiver по фактическому TCP-порту:
+  1920×1080 60/1, измерено 60,00 FPS за 5 секунд, 300 видео и 300
+  аудиопакетов 48 кГц stereo, ненулевой тон и картинка, разница последних
+  timestamp и длительностей пакетов 0,00 мс в этом коротком тесте.
+  Sender за 25 секунд: 1499 native video и 1499 audio calls,
+  0 missed ticks, 0 ошибок, 0 замен в очередях. Тест завершился кодом 0.
+  Это не измерение сквозной lip-sync на реальном эфире.
+- DNS-SD на тестовом Windows-ПК не обнаружил источник; прямой URL
+  работал. Win32Platform v1.0.0.19 переопределяет GetStoragePath и
+  игнорирует OMT_STORAGE_PATH, использует C:\ProgramData\OMT;
+  временная настройка порта не подействовала. Фактический порт 6400
+  определили по listener нашего PID. Глобальную конфигурацию/файрвол
+  не меняли. Автоматическое обнаружение в vMix 29+ остаётся открытым.
+- vMix 28 не поддерживает OMT; для него использовать NDI/SRT.
+  Полный тракт в Windows и vMix, многокамерный и многочасовой тесты
+  ещё впереди. Работающий клиент и node2 не изменены.

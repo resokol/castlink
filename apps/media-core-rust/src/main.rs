@@ -40,6 +40,20 @@ fn main() {
         }
         return;
     }
+    #[cfg(all(feature = "livekit-receiver", feature = "omt-output"))]
+    if args.len() == 2 && args[1] == "--livekit-omt-probe" {
+        if !livekit_probe("omt") {
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(feature = "omt-output")]
+    if args.get(1).map(String::as_str) == Some("--synthetic-omt-probe") {
+        if !synthetic_omt_probe(&args) {
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(feature = "ndi-output")]
     if args.get(1).map(String::as_str) == Some("--synthetic-ndi-probe") {
         if !synthetic_ndi_probe(&args) {
@@ -97,6 +111,16 @@ fn livekit_probe(mode: &str) -> bool {
         fps: u32,
         library_path: Option<std::path::PathBuf>,
     }
+    #[cfg(feature = "omt-output")]
+    #[derive(serde::Deserialize)]
+    struct OmtInput {
+        name: String,
+        width: u32,
+        height: u32,
+        fps: u32,
+        library_path: std::path::PathBuf,
+        quality: Option<u8>,
+    }
     #[derive(serde::Deserialize)]
     struct Input {
         trusted_origin: String,
@@ -106,6 +130,8 @@ fn livekit_probe(mode: &str) -> bool {
         ndi: Option<NdiInput>,
         #[cfg(feature = "srt-output")]
         srt: Option<SrtInput>,
+        #[cfg(feature = "omt-output")]
+        omt: Option<OmtInput>,
     }
     #[cfg(not(feature = "ndi-output"))]
     if mode == "ndi" {
@@ -113,6 +139,10 @@ fn livekit_probe(mode: &str) -> bool {
     }
     #[cfg(not(feature = "srt-output"))]
     if mode == "srt" {
+        return false;
+    }
+    #[cfg(not(feature = "omt-output"))]
+    if mode == "omt" {
         return false;
     }
     let mut bytes = Vec::new();
@@ -165,6 +195,17 @@ fn livekit_probe(mode: &str) -> bool {
                 Ok(worker)=>Some(worker),Err(error)=>{eprintln!("SRT startup: {:?}",error);return false;}
             }
         }else{None};
+        #[cfg(feature="omt-output")]
+        let omt_worker=if mode=="omt"{
+            use castlink_media_core::{omt::OmtWorker,output::{self,Format,OutputError}};
+            let Some(omt)=input.omt else{eprintln!("Missing OMT configuration");return false;};
+            let Some(quality)=omt_quality(omt.quality.unwrap_or(0)) else{eprintln!("Invalid OMT quality");return false;};
+            let source=buffer.clone();
+            match OmtWorker::start(omt.library_path,omt.name,Format{width:omt.width,height:omt.height,fps:omt.fps},quality,
+                move|pcm,skip|output::pull_slot(&mut source.lock().map_err(|_|OutputError::Source)?.slot,pcm,skip)){
+                Ok(worker)=>Some(worker),Err(error)=>{eprintln!("OMT startup: {:?}",error);return false;}
+            }
+        }else{None};
         let mut task=tokio::spawn(receive(link,buffer.clone(),rx));
         let timer=tokio::time::sleep(Duration::from_secs(input.seconds));
         tokio::pin!(timer);
@@ -190,9 +231,18 @@ fn livekit_probe(mode: &str) -> bool {
         }else{true};
         #[cfg(not(feature="srt-output"))]
         let srt_ok=true;
+        #[cfg(feature="omt-output")]
+        let omt_ok=if let Some(worker)=omt_worker{
+            match worker.join(){
+                Ok(m)=>{println!("OMT output: {:?}",m);m.native.video_calls>0&&m.native.audio_calls>0&&m.output.video_sent>m.output.black},
+                Err(_)=>{eprintln!("OMT output failed");false}
+            }
+        }else{true};
+        #[cfg(not(feature="omt-output"))]
+        let omt_ok=true;
         let s=buffer.lock().unwrap().status;
         println!("{{\"mode\":\"livekit-slot-probe\",\"video_frames\":{},\"audio_samples\":{},\"invalid_frames\":{},\"reader_restarts\":{}}}",s.video_frames,s.audio_samples,s.invalid_frames,s.reader_restarts);
-        matches!(result,Ok(Ok(())))&&s.video_frames>0&&s.audio_samples>0&&ndi_ok&&srt_ok
+        matches!(result,Ok(Ok(())))&&s.video_frames>0&&s.audio_samples>0&&ndi_ok&&srt_ok&&omt_ok
     })
 }
 
@@ -386,6 +436,109 @@ fn synthetic_srt_probe() -> bool {
         Ok(s) => {
             println!("synthetic SRT encoder input: {:?}", s);
             s.metrics.video_sent > 0 && s.metrics.audio_sent > 0
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(feature = "omt-output")]
+fn omt_quality(value: u8) -> Option<castlink_media_core::omt::Quality> {
+    use castlink_media_core::omt::Quality;
+    match value {
+        0 => Some(Quality::Default),
+        1 => Some(Quality::Low),
+        50 => Some(Quality::Medium),
+        100 => Some(Quality::High),
+        _ => None,
+    }
+}
+#[cfg(feature = "omt-output")]
+fn synthetic_omt_probe(args: &[String]) -> bool {
+    use castlink_media_core::{
+        omt::OmtWorker,
+        output::{self, Format, OutputError},
+    };
+    use std::{
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
+    if !(8..=9).contains(&args.len()) {
+        eprintln!("Usage: castlink-media-core --synthetic-omt-probe NAME WIDTH HEIGHT FPS SECONDS ABSOLUTE_LIBRARY_PATH [QUALITY]");
+        return false;
+    }
+    let format = Format {
+        width: args[3].parse().unwrap_or(0),
+        height: args[4].parse().unwrap_or(0),
+        fps: args[5].parse().unwrap_or(0),
+    };
+    let secs = args[6].parse::<u64>().unwrap_or(0);
+    let Some(quality) = omt_quality(args.get(8).map(|s| s.parse().unwrap_or(255)).unwrap_or(0))
+    else {
+        return false;
+    };
+    if !format.valid() || !(1..=120).contains(&secs) {
+        return false;
+    }
+    let buffer = Arc::new(Mutex::new(SlotBuffer::new(1)));
+    let shared = buffer.clone();
+    let worker = match OmtWorker::start(
+        PathBuf::from(&args[7]),
+        args[2].clone(),
+        format,
+        quality,
+        move |pcm, skip| {
+            output::pull_slot(
+                &mut *shared.lock().map_err(|_| OutputError::Source)?,
+                pcm,
+                skip,
+            )
+        },
+    ) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("OMT startup: {:?}", e);
+            return false;
+        }
+    };
+    let start = Instant::now();
+    let mut clock = FrameClock::new(start, format.fps).unwrap();
+    let mut phase = 0u64;
+    let mut n = 0usize;
+    while start.elapsed() < Duration::from_secs(secs) && !worker.is_finished() {
+        let mut data = vec![128; format.byte_len()];
+        let (w, h) = (format.width as usize, format.height as usize);
+        data[..w * h].fill(60 + ((n / 2) % 120) as u8);
+        let (rw, rh) = (w / 4, h / 4);
+        let (x, y) = ((n * 17) % (w - rw + 1), (n * 7) % (h - rh + 1));
+        for row in y..y + rh {
+            data[row * w + x..row * w + x + rw].fill(220);
+        }
+        let pcm: Vec<i16> = (0..format.samples() / 2)
+            .flat_map(|_| {
+                let v = (1500.0 * (phase as f64 * 440.0 * std::f64::consts::TAU / 48_000.0).sin())
+                    as i16;
+                phase += 1;
+                [v, v]
+            })
+            .collect();
+        {
+            let mut b = buffer.lock().unwrap();
+            let _ = b.push_video(Frame {
+                generation: 1,
+                width: format.width,
+                height: format.height,
+                data,
+            });
+            let _ = b.push_audio(1, &pcm);
+        }
+        n += 1;
+        std::thread::sleep(clock.deadline().saturating_duration_since(Instant::now()));
+        clock.advance(Instant::now());
+    }
+    match worker.join() {
+        Ok(m) => {
+            println!("synthetic OMT output: {:?}", m);
+            m.native.video_calls > 0 && m.native.audio_calls > 0
         }
         Err(_) => false,
     }

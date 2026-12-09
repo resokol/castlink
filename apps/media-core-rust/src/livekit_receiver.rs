@@ -989,8 +989,42 @@ mod tests {
         let srt_enabled = srt_worker.is_some();
         #[cfg(not(feature = "srt-output"))]
         let srt_enabled = false;
+        #[cfg(feature = "omt-output")]
+        let omt_worker = if let Some(path) = std::env::var_os("CASTLINK_LOCAL_OMT_FIXTURE") {
+            use crate::{
+                omt::{OmtWorker, Quality},
+                output::{self, Format, OutputError},
+            };
+            let source = buffer.clone();
+            Some(
+                OmtWorker::start(
+                    path.into(),
+                    "LocalLiveKitOMT".into(),
+                    Format {
+                        width: 640,
+                        height: 360,
+                        fps: 60,
+                    },
+                    Quality::Default,
+                    move |pcm, skip| {
+                        output::pull_slot(
+                            &mut source.lock().map_err(|_| OutputError::Source)?.slot,
+                            pcm,
+                            skip,
+                        )
+                    },
+                )
+                .unwrap(),
+            )
+        } else {
+            None
+        };
+        #[cfg(feature = "omt-output")]
+        let omt_enabled = omt_worker.is_some();
+        #[cfg(not(feature = "omt-output"))]
+        let omt_enabled = false;
         assert!(
-            !(srt_enabled && ndi_enabled),
+            (srt_enabled as u8 + ndi_enabled as u8 + omt_enabled as u8) <= 1,
             "only one output may consume a test slot"
         );
         let (stop, rx) = watch::channel(false);
@@ -1003,7 +1037,7 @@ mod tests {
                         let frame = b.slot.video_for_tick().unwrap();
                         assert_eq!((frame.width, frame.height), (640, 360));
                         assert!(frame.data[0] > 140);
-                        if ndi_enabled || srt_enabled {
+                        if ndi_enabled || srt_enabled || omt_enabled {
                             break;
                         }
                         let mut out = [0; 4800];
@@ -1061,6 +1095,16 @@ mod tests {
             let state = worker.join().unwrap();
             println!("Local LiveKit to SRT encoder: {:?}", state);
             assert!(state.metrics.video_sent > state.metrics.black && state.metrics.audio_sent > 0);
+        }
+        #[cfg(feature = "omt-output")]
+        if let Some(worker) = omt_worker {
+            let m = worker.join().unwrap();
+            println!("Local LiveKit to OMT ABI: {:?}", m);
+            assert!(
+                m.native.video_calls > 0
+                    && m.native.audio_calls > 0
+                    && m.output.video_sent > m.output.black
+            );
         }
         video_task.abort();
         audio_task.abort();
