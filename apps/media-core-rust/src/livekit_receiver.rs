@@ -428,15 +428,38 @@ impl Drop for Reader {
         self.task.abort();
     }
 }
+// Recovery is bounded for a continuous outage. Real decoded frames, not
+// connection-state events or audio, replenish the per-camera budget.
+#[derive(Default)]
+struct CameraRecoveryBudget {
+    received: u64,
+    attempts: u8,
+}
+impl CameraRecoveryBudget {
+    fn should_restart(&mut self, received: u64, stalled: bool) -> bool {
+        if received != self.received {
+            self.received = received;
+            self.attempts = 0;
+        }
+        if stalled && self.attempts < 2 {
+            self.attempts += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
 struct Binding {
     publications: HashMap<TrackSid, RemoteTrackPublication>,
     readers: HashMap<TrackSid, Reader>,
+    camera_recovery: CameraRecoveryBudget,
 }
 impl Binding {
     fn new() -> Self {
         Self {
             publications: HashMap::new(),
             readers: HashMap::new(),
+            camera_recovery: CameraRecoveryBudget::default(),
         }
     }
     fn clear(&mut self, buffer: &SharedBuffer) {
@@ -445,6 +468,7 @@ impl Binding {
             b.status.expects_video = false;
         }
         self.readers.clear();
+        self.camera_recovery = CameraRecoveryBudget::default();
         for (_, p) in self.publications.drain() {
             p.set_subscribed(false);
         }
@@ -487,6 +511,7 @@ impl Binding {
         });
         if let Ok(mut b) = buffer.lock() {
             if clear_video {
+                self.camera_recovery = CameraRecoveryBudget::default();
                 b.clear_video();
             }
             if clear_audio {
@@ -508,11 +533,11 @@ impl Binding {
         if let Ok(mut b) = buffer.lock() {
             b.status.expects_video = expects;
             b.owner_rotation = rotation;
-            if source == Source::Camera
+            let stalled = source == Source::Camera
                 && expects
                 && self.readers.values().any(|r| r.video)
-                && b.last_video.elapsed() > Duration::from_secs(8)
-            {
+                && b.last_video.elapsed() > Duration::from_secs(8);
+            if self.camera_recovery.should_restart(b.status.video_frames, stalled) {
                 b.status.reader_restarts += 1;
                 b.clear_video();
                 restart = true;
@@ -791,6 +816,18 @@ pub async fn receive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn camera_recovery_is_bounded_until_actual_decoded_progress() {
+        let mut budget = CameraRecoveryBudget::default();
+        assert!(!budget.should_restart(20, false));
+        assert!(budget.should_restart(20, true));
+        assert!(budget.should_restart(20, true));
+        for _ in 0..100 {
+            assert!(!budget.should_restart(20, true));
+        }
+        assert!(!budget.should_restart(21, false));
+        assert!(budget.should_restart(21, true));
+    }
     #[test]
     fn link_keeps_capability_out_of_url_and_rejects_other_origin() {
         let link = SlotLink::parse(

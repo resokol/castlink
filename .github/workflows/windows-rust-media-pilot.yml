@@ -1,7 +1,7 @@
 name: Windows Rust media pilot
 on:
   push:
-    branches: [desktop/rust-media]
+    branches: [desktop/rust-media, desktop/rust-media-stability-17]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pilot:
-    if: github.ref == 'refs/heads/desktop/rust-media'
+    if: github.ref == 'refs/heads/desktop/rust-media' || github.ref == 'refs/heads/desktop/rust-media-stability-17'
     runs-on: windows-2025
     timeout-minutes: 75
     defaults:
