@@ -7,7 +7,7 @@ function runtime(options={}){
   const app=new EventEmitter();app.protocols=[];Object.assign(app,{setName(value){app.name=value;},setPath(key,value){app.paths??={};app.paths[key]=value;},isPackaged:options.packaged||false,getVersion:()=>'1.0.0',requestSingleInstanceLock:()=>true,whenReady:()=>options.ready?Promise.resolve():new Promise(()=>{}),setAsDefaultProtocolClient:(...args)=>{app.protocol=args;app.protocols.push(args);return true;},getPath:()=>temporary,quit(){}});
   const ses=new EventEmitter();ses.setPermissionCheckHandler=h=>ses.check=h;ses.setPermissionRequestHandler=h=>ses.request=h;ses.setDisplayMediaRequestHandler=h=>ses.display=h;
   class Window extends EventEmitter{
-    constructor(options){super();this.options=options;this.dead=false;this.webContents=new EventEmitter();Object.assign(this.webContents,{mainFrame:{url:''},setWindowOpenHandler:handler=>this.popup=handler,send(){},getUserAgent:()=> 'Electron/44',setUserAgent:value=>this.userAgent=value});windows.push(this);}
+    constructor(options){super();this.options=options;this.dead=false;this.webContents=new EventEmitter();Object.assign(this.webContents,{mainFrame:{url:''},setWindowOpenHandler:handler=>this.popup=handler,send(){},reloadIgnoringCache:()=>{this.reloads=(this.reloads||0)+1;},getUserAgent:()=> 'Electron/44',setUserAgent:value=>this.userAgent=value});windows.push(this);}
     setMenu(menu){this.menu=menu;}isDestroyed(){return this.dead;}loadURL(url){this.webContents.mainFrame.url=url;return Promise.resolve();}loadFile(file){this.webContents.mainFrame.url=require('node:url').pathToFileURL(file).href;return Promise.resolve();}destroy(){this.dead=true;this.emit('closed');}close(){this.destroy();}show(){}focus(){}isMinimized(){return false;}
   }
   const updateCalls=[],updateAdapter={automatic:()=>true,setAutomatic:value=>updateCalls.push({automatic:value}),check:async value=>updateCalls.push(value||{})};
@@ -230,4 +230,19 @@ test('Windows crash collection precedes readiness and crash-folder access requir
   await tick();
   assert.deepEqual(linux.crashStarts, []);
   assert.equal(linux.menus.at(-1).some(item => item.label === 'Отчёты о сбоях…'), false);
+});
+
+test('native interface reload is available independently of the page and requires confirmation',async()=>{
+  for(const response of [0,1]){
+    const state=runtime({response});try{
+      await state.api.connect({input:'https://studio.example/room#current',reserves:[],locale:'ru'});
+      const client=state.windows[0],item=client.menu.find(x=>x.label==='Обновить интерфейс');
+      assert.ok(item);assert.equal(item.accelerator,'F5');
+      await item.click();
+      assert.equal(client.reloads||0,response);
+      assert.equal(client.isDestroyed(),false);
+      assert.equal(client.webContents.mainFrame.url,'https://studio.example/room#current');
+      assert.match(state.prompts.at(-1)[1].detail,/Сервер не перезапускается/);
+    }finally{state.cleanup();}
+  }
 });

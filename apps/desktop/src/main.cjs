@@ -75,6 +75,25 @@ async function confirmExit() {
   return (await dialog.showMessageBox(client, {type:'question',message:t.close,detail:t.warning,buttons:[t.cancel,t.exit],cancelId:0,defaultId:0,noLink:true})).response===1;
 }
 
+const interfaceReloadText=()=>({
+  ru:{label:'Обновить интерфейс',question:'Обновить интерфейс CastLink?',detail:'Страница перезагрузится. Камера, микрофон, демонстрация и нативные выходы могут прерваться. Сервер не перезапускается.',action:'Обновить'},
+  en:{label:'Reload interface',question:'Reload the CastLink interface?',detail:'The page will reload. Camera, microphone, screen sharing and native outputs may be interrupted. The server will not restart.',action:'Reload'},
+  'zh-CN':{label:'刷新界面',question:'刷新 CastLink 界面？',detail:'页面将重新加载。摄像头、麦克风、屏幕共享及本地输出可能中断。服务器不会重启。',action:'刷新'},
+}[settings.locale]);
+let confirmingReload=false;
+async function reloadInterface(window=client||launcher) {
+  if(!window||window.isDestroyed()||confirmingReload||quitting)return;
+  confirmingReload=true;
+  try {
+    const text=interfaceReloadText();
+    const result=await dialog.showMessageBox(window,{type:'question',message:text.question,detail:text.detail,buttons:[labels().cancel,text.action],cancelId:0,defaultId:0,noLink:true});
+    if(result.response===1&&!window.isDestroyed()&&!quitting&&(window===client||window===launcher))window.webContents.reloadIgnoringCache();
+  } finally {confirmingReload=false;}
+}
+function interfaceReloadItem(window) {
+  return {label:interfaceReloadText().label,accelerator:'F5',click:()=>reloadInterface(window)};
+}
+
 async function openVmixFromMenu() {
   const title = { ru:'Выходы для vMix', en:'vMix outputs', 'zh-CN':'vMix 输出' }[settings.locale];
   try { await vmixController.openStudio(); }
@@ -94,12 +113,17 @@ async function openVmixFromMenu() {
 function configureMenu() {
   const t=labels();
   Menu.setApplicationMenu(null);
+  if(client&&!client.isDestroyed()){
+    client.setMenu(Menu.buildFromTemplate([interfaceReloadItem(client)]));
+    client.setAutoHideMenuBar?.(false);
+    client.setMenuBarVisibility?.(true);
+  }
   const updateItems=!managedRelease?[]:[{label:require('./updates.cjs').TEXT[settings.locale].check,click:()=>updateController?.check({manual:true}).finally(configureMenu)},{label:require('./updates.cjs').TEXT[settings.locale].automatic,type:'checkbox',checked:updateController?.automatic()!==false,click:item=>updateController?.setAutomatic(item.checked)},{type:'separator'}];
   const vmixItems=vmixController?[{label:{ru:'Выходы для vMix…',en:'vMix outputs…','zh-CN':'vMix 输出…'}[settings.locale],click:openVmixFromMenu},{type:'separator'}]:[];
   const crashItems = process.platform === 'win32'
     ? [require('./crash-reports.cjs').menuItem({ app, dialog, shell, locale: settings.locale })]
     : [];
-  applicationMenu=Menu.buildFromTemplate([...vmixItems,...updateItems,...crashItems,{label:t.change,click:async()=>{if(await confirmExit()){await Promise.all([vmixController?.reset(), directNdiController?.reset()]);showLauncher();captureDispose?.();stopController?.dispose();slideController?.dispose();client?.destroy();client=undefined;permissionPolicy?.reset();trustedOrigins.clear();configureMenu();}}},{type:'separator'},{label:t.exit,click:()=>app.quit()}]);
+  applicationMenu=Menu.buildFromTemplate([interfaceReloadItem(),{type:'separator'},...vmixItems,...updateItems,...crashItems,{label:t.change,click:async()=>{if(await confirmExit()){await Promise.all([vmixController?.reset(), directNdiController?.reset()]);showLauncher();captureDispose?.();stopController?.dispose();slideController?.dispose();client?.destroy();client=undefined;permissionPolicy?.reset();trustedOrigins.clear();configureMenu();}}},{type:'separator'},{label:t.exit,click:()=>app.quit()}]);
 }
 function createUpdates() {
   const updates=require('./updates.cjs');
