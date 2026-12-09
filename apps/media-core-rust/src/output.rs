@@ -37,10 +37,20 @@ pub enum OutputError {
     Buffer,
     Source,
     Sink,
+    Stopped,
 }
 pub trait Sink {
     fn video(&mut self, data: &[u8]) -> Result<(), OutputError>;
     fn audio(&mut self, data: &[i16]) -> Result<(), OutputError>;
+    // Some sinks (FFmpeg's separate raw inputs) must advance both streams
+    // concurrently to avoid a circular wait between the demuxers.
+    fn pair(
+        &mut self,
+        video: &[u8],
+        audio: &[i16],
+    ) -> (Result<(), OutputError>, Result<(), OutputError>) {
+        (self.video(video), self.audio(audio))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -181,8 +191,7 @@ impl Pump {
             }
         };
         // Sink writes are synchronous. Audio is still attempted if video fails.
-        let video = sink.video(data);
-        let audio = sink.audio(&self.pcm);
+        let (video, audio) = sink.pair(data, &self.pcm);
         if video.is_ok() {
             self.metrics.video_sent += 1;
             if snapshot.is_none() {
@@ -190,12 +199,12 @@ impl Pump {
             } else if repeated {
                 self.metrics.repeated += 1;
             }
-        } else {
+        } else if video != Err(OutputError::Stopped) {
             self.metrics.video_errors += 1;
         }
         if audio.is_ok() {
             self.metrics.audio_sent += 1;
-        } else {
+        } else if audio != Err(OutputError::Stopped) {
             self.metrics.audio_errors += 1;
         }
         self.last = snapshot;
@@ -223,6 +232,9 @@ pub fn run(
         }
         if let Err(error) = pump.tick(&mut sink, &mut pull, skipped) {
             report(pump.metrics);
+            if error == OutputError::Stopped && stop.load(Ordering::Acquire) {
+                return Ok(pump.metrics);
+            }
             return Err(error);
         }
         skipped = clock.advance(Instant::now()) as usize;

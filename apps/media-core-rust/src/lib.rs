@@ -283,3 +283,6 @@ pub mod livekit_receiver;
 #[cfg(feature = "ndi-output")]
 pub mod ndi;
 pub mod output;
+
+#[cfg(feature = "srt-output")]
+pub mod srt;

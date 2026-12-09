@@ -14,14 +14,28 @@ fn main() {
     }
     #[cfg(feature = "livekit-receiver")]
     if args.len() == 2 && args[1] == "--livekit-slot-probe" {
-        if !livekit_probe(false) {
+        if !livekit_probe("slot") {
             std::process::exit(1);
         }
         return;
     }
     #[cfg(all(feature = "livekit-receiver", feature = "ndi-output"))]
     if args.len() == 2 && args[1] == "--livekit-ndi-probe" {
-        if !livekit_probe(true) {
+        if !livekit_probe("ndi") {
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(all(feature = "livekit-receiver", feature = "srt-output"))]
+    if args.len() == 2 && args[1] == "--livekit-srt-probe" {
+        if !livekit_probe("srt") {
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(feature = "srt-output")]
+    if args.len() == 2 && args[1] == "--synthetic-srt-probe" {
+        if !synthetic_srt_probe() {
             std::process::exit(1);
         }
         return;
@@ -68,7 +82,7 @@ fn main() {
 }
 
 #[cfg(feature = "livekit-receiver")]
-fn livekit_probe(enable_ndi: bool) -> bool {
+fn livekit_probe(mode: &str) -> bool {
     use castlink_media_core::livekit_receiver::{receive, ReceiverBuffer, SlotLink};
     use std::{
         io::Read,
@@ -90,9 +104,15 @@ fn livekit_probe(enable_ndi: bool) -> bool {
         seconds: u64,
         #[cfg(feature = "ndi-output")]
         ndi: Option<NdiInput>,
+        #[cfg(feature = "srt-output")]
+        srt: Option<SrtInput>,
     }
     #[cfg(not(feature = "ndi-output"))]
-    if enable_ndi {
+    if mode == "ndi" {
+        return false;
+    }
+    #[cfg(not(feature = "srt-output"))]
+    if mode == "srt" {
         return false;
     }
     let mut bytes = Vec::new();
@@ -126,13 +146,23 @@ fn livekit_probe(enable_ndi: bool) -> bool {
         let (stop,rx)=tokio::sync::watch::channel(false);
         let buffer=Arc::new(Mutex::new(ReceiverBuffer::new()));
         #[cfg(feature="ndi-output")]
-        let ndi_worker=if enable_ndi{
+        let ndi_worker=if mode=="ndi"{
             use castlink_media_core::{ndi::NdiWorker,output::{self,Format,OutputError}};
             let Some(ndi)=input.ndi else{eprintln!("Missing NDI configuration");return false;};
             let source=buffer.clone();
             match NdiWorker::start(ndi.library_path,ndi.name,Format{width:ndi.width,height:ndi.height,fps:ndi.fps},
                 move|pcm,skip|output::pull_slot(&mut source.lock().map_err(|_|OutputError::Source)?.slot,pcm,skip)){
                 Ok(worker)=>Some(worker),Err(error)=>{eprintln!("NDI startup: {:?}",error);return false;}
+            }
+        }else{None};
+        #[cfg(feature="srt-output")]
+        let srt_worker=if mode=="srt"{
+            use castlink_media_core::{srt::SrtWorker,output::{self,OutputError}};
+            let Some(srt)=input.srt else{eprintln!("Missing SRT configuration");return false;};
+            let source=buffer.clone();let format=srt.format();
+            match SrtWorker::start(srt.executable,srt.relay_executable,srt.config,format,
+                move|pcm,skip|output::pull_slot(&mut source.lock().map_err(|_|OutputError::Source)?.slot,pcm,skip)){
+                Ok(worker)=>Some(worker),Err(error)=>{eprintln!("SRT startup: {:?}",error);return false;}
             }
         }else{None};
         let mut task=tokio::spawn(receive(link,buffer.clone(),rx));
@@ -151,9 +181,18 @@ fn livekit_probe(enable_ndi: bool) -> bool {
         }else{true};
         #[cfg(not(feature="ndi-output"))]
         let ndi_ok=true;
+        #[cfg(feature="srt-output")]
+        let srt_ok=if let Some(worker)=srt_worker{
+            match worker.join(){
+                Ok(s)=>{println!("SRT input metrics: video={} audio={} repeated={} black={} missed={} restarts={}",s.metrics.video_sent,s.metrics.audio_sent,s.metrics.repeated,s.metrics.black,s.metrics.missed_ticks,s.restarts);s.metrics.video_sent>s.metrics.black&&s.metrics.audio_sent>0},
+                Err(_)=>{eprintln!("SRT output failed");false}
+            }
+        }else{true};
+        #[cfg(not(feature="srt-output"))]
+        let srt_ok=true;
         let s=buffer.lock().unwrap().status;
         println!("{{\"mode\":\"livekit-slot-probe\",\"video_frames\":{},\"audio_samples\":{},\"invalid_frames\":{},\"reader_restarts\":{}}}",s.video_frames,s.audio_samples,s.invalid_frames,s.reader_restarts);
-        matches!(result,Ok(Ok(())))&&s.video_frames>0&&s.audio_samples>0&&ndi_ok
+        matches!(result,Ok(Ok(())))&&s.video_frames>0&&s.audio_samples>0&&ndi_ok&&srt_ok
     })
 }
 
@@ -237,6 +276,116 @@ fn synthetic_ndi_probe(args: &[String]) -> bool {
                 m.video_sent, m.audio_sent, m.repeated, m.black, m.missed_ticks
             );
             m.video_sent > 0 && m.audio_sent > 0
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(feature = "srt-output")]
+#[derive(serde::Deserialize)]
+struct SrtInput {
+    executable: std::path::PathBuf,
+    relay_executable: Option<std::path::PathBuf>,
+    config: castlink_media_core::srt::Config,
+    width: u32,
+    height: u32,
+    fps: u32,
+}
+#[cfg(feature = "srt-output")]
+impl SrtInput {
+    fn format(&self) -> castlink_media_core::output::Format {
+        castlink_media_core::output::Format {
+            width: self.width,
+            height: self.height,
+            fps: self.fps,
+        }
+    }
+}
+#[cfg(feature = "srt-output")]
+fn synthetic_srt_probe() -> bool {
+    use castlink_media_core::{
+        output::{self, OutputError},
+        srt::SrtWorker,
+    };
+    use std::{
+        io::Read,
+        sync::{Arc, Mutex},
+    };
+    #[derive(serde::Deserialize)]
+    struct Input {
+        seconds: u64,
+        srt: SrtInput,
+    }
+    let mut bytes = Vec::new();
+    if std::io::stdin()
+        .take(16_385)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() > 16_384
+    {
+        return false;
+    }
+    let Ok(input) = serde_json::from_slice::<Input>(&bytes) else {
+        eprintln!("Invalid SRT probe input");
+        return false;
+    };
+    let format = input.srt.format();
+    if !format.valid() || !(1..=120).contains(&input.seconds) {
+        return false;
+    }
+    let buffer = Arc::new(Mutex::new(SlotBuffer::new(1)));
+    let shared = buffer.clone();
+    let worker = match SrtWorker::start(
+        input.srt.executable,
+        input.srt.relay_executable,
+        input.srt.config,
+        format,
+        move |pcm, skip| {
+            output::pull_slot(
+                &mut *shared.lock().map_err(|_| OutputError::Source)?,
+                pcm,
+                skip,
+            )
+        },
+    ) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("SRT startup: {:?}", e);
+            return false;
+        }
+    };
+    let start = Instant::now();
+    let mut clock = FrameClock::new(start, format.fps).unwrap();
+    let mut phase = 0u64;
+    while start.elapsed() < Duration::from_secs(input.seconds) && !worker.is_finished() {
+        let mut data = vec![128; format.byte_len()];
+        data[..format.width as usize * format.height as usize]
+            .fill(60 + ((start.elapsed().as_millis() / 33) % 120) as u8);
+        let pcm: Vec<i16> = (0..format.samples() / 2)
+            .flat_map(|_| {
+                let v = (1500.0 * (phase as f64 * 440.0 * std::f64::consts::TAU / 48_000.0).sin())
+                    as i16;
+                phase += 1;
+                [v, v]
+            })
+            .collect();
+        {
+            let mut b = buffer.lock().unwrap();
+            let _ = b.push_video(Frame {
+                generation: 1,
+                width: format.width,
+                height: format.height,
+                data,
+            });
+            let _ = b.push_audio(1, &pcm);
+        }
+        std::thread::sleep(clock.deadline().saturating_duration_since(Instant::now()));
+        clock.advance(Instant::now());
+    }
+    match worker.join() {
+        Ok(s) => {
+            println!("synthetic SRT encoder input: {:?}", s);
+            s.metrics.video_sent > 0 && s.metrics.audio_sent > 0
         }
         Err(_) => false,
     }

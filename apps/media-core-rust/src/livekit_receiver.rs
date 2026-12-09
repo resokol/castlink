@@ -943,6 +943,56 @@ mod tests {
         let ndi_enabled = ndi_worker.is_some();
         #[cfg(not(feature = "ndi-output"))]
         let ndi_enabled = false;
+        #[cfg(feature = "srt-output")]
+        let srt_worker = if let Ok(port) = std::env::var("CASTLINK_LOCAL_SRT_PORT") {
+            use crate::{
+                output::{self, Format, OutputError},
+                srt::{Config, Mode, SrtWorker},
+            };
+            let source = buffer.clone();
+            let ffmpeg = std::env::var_os("CASTLINK_TEST_FFMPEG")
+                .unwrap_or_else(|| "/usr/bin/ffmpeg".into());
+            Some(
+                SrtWorker::start(
+                    ffmpeg.into(),
+                    None,
+                    Config {
+                        mode: Mode::Caller,
+                        address: "127.0.0.1".into(),
+                        port: port.parse().unwrap(),
+                        latency_ms: 120,
+                        passphrase: "fixture&only@secret".into(),
+                        key_length: 16,
+                        stream_id: String::new(),
+                        local_address: None,
+                        bitrate_kbps: 1500,
+                    },
+                    Format {
+                        width: 640,
+                        height: 360,
+                        fps: 30,
+                    },
+                    move |pcm, skip| {
+                        output::pull_slot(
+                            &mut source.lock().map_err(|_| OutputError::Source)?.slot,
+                            pcm,
+                            skip,
+                        )
+                    },
+                )
+                .unwrap(),
+            )
+        } else {
+            None
+        };
+        #[cfg(feature = "srt-output")]
+        let srt_enabled = srt_worker.is_some();
+        #[cfg(not(feature = "srt-output"))]
+        let srt_enabled = false;
+        assert!(
+            !(srt_enabled && ndi_enabled),
+            "only one output may consume a test slot"
+        );
         let (stop, rx) = watch::channel(false);
         let receiver = tokio::spawn(receive(link, buffer.clone(), rx));
         let media = tokio::time::timeout(Duration::from_secs(20), async {
@@ -953,7 +1003,7 @@ mod tests {
                         let frame = b.slot.video_for_tick().unwrap();
                         assert_eq!((frame.width, frame.height), (640, 360));
                         assert!(frame.data[0] > 140);
-                        if ndi_enabled {
+                        if ndi_enabled || srt_enabled {
                             break;
                         }
                         let mut out = [0; 4800];
@@ -967,6 +1017,9 @@ mod tests {
             }
         })
         .await;
+        if srt_enabled {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
         let before = buffer.lock().unwrap().status;
         *body.lock().unwrap() = make_body(2, false);
         tokio::time::sleep(Duration::from_millis(1600)).await;
@@ -1002,6 +1055,12 @@ mod tests {
             let m = worker.join().unwrap();
             println!("Local LiveKit to NDI ABI: {:?}", m);
             assert!(m.video_sent > m.black && m.audio_sent > 0);
+        }
+        #[cfg(feature = "srt-output")]
+        if let Some(worker) = srt_worker {
+            let state = worker.join().unwrap();
+            println!("Local LiveKit to SRT encoder: {:?}", state);
+            assert!(state.metrics.video_sent > state.metrics.black && state.metrics.audio_sent > 0);
         }
         video_task.abort();
         audio_task.abort();

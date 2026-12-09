@@ -19,4 +19,5 @@ libloading = { version = "=0.8.9", optional = true }
 [features]
 default = []
 ndi-output = ["dep:libloading"]
+srt-output = ["dep:serde", "dep:serde_json"]
 livekit-receiver = ["dep:livekit", "dep:tokio", "dep:futures-util", "dep:serde", "dep:serde_json", "dep:reqwest", "dep:url", "dep:uuid"]

@@ -169,3 +169,78 @@ Electron автоматически. Использовать только от�
 - Это две независимые проверки: LiveKit→ABI на Linux и реальный
   Rust→NDI receiver на Windows. Полный LiveKit→Rust→NDI→vMix на Windows,
   многокамерный эфир и длительный soak ещё не проверены.
+
+## Этап 4: SRT output (экспериментальный)
+
+Feature `srt-output` использует отдельный FFmpeg encoder на слот:
+I420 → H.264 (libx264, ultrafast/zerolatency, ограничение битрейта и GOP
+одна секунда), PCM 48 kHz stereo → AAC-LC 192 kbit/s, MPEG-TS → SRT.
+Поддерживаются Caller, Listener, Rendezvous (для последнего нужен
+совместимый отдельно установленный `srt-live-transmit`). Параметры
+шифрования, порт, задержка и Stream ID соответствуют имеющемуся клиенту.
+
+Два ephemeral TCP input на 127.0.0.1 передают raw video и PCM. Подача
+обоих потоков в FFmpeg чередуется внутри одного такта, не блокируя
+приёмник и другие слоты; в начале encoder получает одинаковое количество
+чёрных кадров и тишины, достаточное для raw probing. Это устраняет
+встречную блокировку при 1080p60. При неполной записи/разрыве encoder
+закрывается и запускается заново, на том же SRT endpoint; недописанный
+raw кадр не продолжается в следующем процессе. Остановка прерывает
+ожидание peer и очищает дочерние процессы. Listener при отсутствии peer
+может периодически открываться заново после таймаута; это не бесконечно
+открытый SRT socket. `feeding` и счётчики отправки означают подачу сырого
+медиа в encoder, **не подтверждение получения в vMix**. Для SRT
+потребуется отдельное наблюдение реального битрейта, RTT и потерь.
+
+FFmpeg и relay выбираются по абсолютному доверенному пути; они не
+устанавливаются автоматически. Пароль в stdin Rust не пишется в лог,
+однако текущие FFmpeg/relay CLI требуют передать пароль как аргумент
+дочернего процесса (локальный пользователь с достаточными правами
+может видеть командную строку). Будущий нативный libsrt-адаптер позволит
+устранить это ограничение. Никогда не передавать путь к executable из
+непроверенного веб-источника.
+
+```sh
+cd apps/media-core-rust
+cargo test --locked --features livekit-receiver,ndi-output,srt-output
+CASTLINK_TEST_SRT_RELAY=/path/to/srt-live-transmit \
+  cargo test --locked --features srt-output --test srt -- --ignored --nocapture --test-threads=1
+python3 scripts/test-local-livekit.py /path/to/livekit-server --srt
+```
+
+Windows smoke (временно, без установки): сборка с `srt-output`,
+`scripts/srt-windows-loopback.ps1 -Executable <probe.exe> -FFmpeg <ffmpeg.exe> -FFprobe <ffprobe.exe>`.
+Использует 127.0.0.1 и временный порт, только синтетическое видео/тон.
+
+`--synthetic-srt-probe` — JSON stdin с `seconds` и объектом `srt`.
+`--livekit-srt-probe` — JSON как `--livekit-slot-probe` + объект `srt`.
+Поля `srt`: `executable,relay_executable,width,height,fps,config`.
+`config`: `mode,address,port,latency_ms,passphrase,key_length,stream_id,
+local_address,bitrate_kbps`. relay_executable/local_address требуются
+только для rendezvous. Запуск ручной, только на отдельном тестовом
+сервере/уникальном порте. UI и рабочий сервер не изменяются.
+
+### Проверено на 09.12.2026
+
+- Linux FFmpeg 7.1.5 / libsrt 1.5.4: encrypted Caller, Listener и
+  Rendezvous в независимых процессах. Listener 1920×1080 60/1 —
+  179 декодированных кадров в 3-секундном клипе, AAC stereo 48 kHz
+  с ненулевым сигналом; расхождение стартовых PTS 21 мс, длительностей
+  3 мс. У encoder 7 пропущенных тактов (включая запуск), ошибок нет.
+- Receiver отключён и вновь подключён на тот же UDP-порт:
+  оба клипа декодируются, автоматический перезапуск прошёл.
+  Остановка без peer заняла 2,80 мс в финальном Linux тесте.
+- Отдельный локальный LiveKit 1.13.11 → Rust → encrypted SRT receiver:
+  реальные декодированные 640×360/30, ненулевой PCM в AAC,
+  чёрный кадр при освобождении слота и восстановление назначения.
+- Windows x64: отдельно собран `srt-output` Linux→Windows GNU,
+  использован уже имеющийся FFmpeg на DESKTOP-J85GSE8.
+  Реальный encrypted loopback Listener→Caller: H.264 1920×1080 60/1,
+  179 декодированных кадров за клип 3 с, AAC-LC 48 кГц stereo,
+  ненулевой тон, разница стартовых PTS 21,3 мс и длительностей 24,7 мс.
+  Sender за весь тест (включая ожидание/отключение receiver) сообщил
+  190 поданных пар, 45 пропущенных тактов, 0 ошибок записи.
+  Это тест декодированного клипа, не замер стабильных 60 FPS по
+  настенным часам или сквозной синхронизации губ.
+- Полный Windows LiveKit→Rust→SRT→vMix, несколько источников,
+  контроль re-encode качества и многочасовой soak ещё предстоят.
