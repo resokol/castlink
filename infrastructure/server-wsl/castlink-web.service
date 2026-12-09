@@ -13,6 +13,8 @@ SupplementaryGroups=castlink-converter
 WorkingDirectory=/opt/castlink/app
 EnvironmentFile=/etc/castlink-server/web.env
 ExecStart=/usr/local/bin/node /opt/castlink/app/apps/web/server.js
+# Node/Next exits 128+SIGTERM on an intentional service stop.
+SuccessExitStatus=143
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
