@@ -19,6 +19,7 @@ const record = { name: "Room", slotAssociationId: "room-association" };
 let liveName = "Studio renamed", disconnected = false;
 const claims = { sub: "guest-one", name: "Old JWT name", video: { room: "Room" }, metadata: JSON.stringify({ role: "guest", studioId: "studio-default" }) };
 const sandbox = {
+  GUEST_MEDIA_TOKEN_SECONDS: 86400,
   process: { env: { LIVEKIT_API_KEY: "test-key", LIVEKIT_API_SECRET: "test-secret" } },
   Date, JSON, Object, Number, String, Array, Error,
   createHmac: () => ({ update: () => ({ digest: () => "principal" }) }), randomUUID: () => "new-identity",

@@ -9,6 +9,7 @@ class TokenVerifier{async verify(){return{sub:'guest-one',name:'Caster',metadata
 class AccessToken{constructor(_k,_s,opts){this.opts=opts;}addGrant(grant){this.grant=grant;}async toJwt(){issued.push(this);return 'new-token';}}
 class RoomServiceClient{async getParticipant(){if(!online)throw Error('offline');return{sid:'PA-new',metadata:JSON.stringify(liveMetadata)};}}
 const imports={
+'../../../lib/guest-token-lifetime':require('../lib/guest-token-lifetime.ts'),
 '../../../lib/guest-admission-store':{managedGuestIdentity:async()=>null},'../../../lib/slot-room-scope':{slotRoomAssociation:()=> 'immutable-room',slotRoomVersion:()=> 'version'},
 'node:crypto':require('node:crypto'),'next/server':{NextResponse},'livekit-server-sdk':{AccessToken,TokenVerifier,RoomServiceClient,TrackSource:{MICROPHONE:1,CAMERA:2,SCREEN_SHARE:3,SCREEN_SHARE_AUDIO:4}},
 '../../../lib/guest-session-settings':store,'../../../lib/talkback-session':{loadPrivateTalkbackSessions:async()=>{},privateTalkbackForGuest:()=>privateSession,serializeTalkback:fn=>fn(),closePrivateTalkbackSession:async()=>{closedPrivate++;privateSession=undefined;}},
