@@ -40,5 +40,5 @@ test('two actual native SFU receivers at synthetic 1080p60; transient snapshot f
     a.setFail(false);await a.receiver.refresh();const recovering=a.stats().frames;
     await wait(()=>a.stats().frames>=recovering+20&&a.stats().state==='source','first receiver recovers via fresh peer');
     console.log('Actual native receiver metrics:',JSON.stringify(measured));
-  }finally{clearInterval(videoTimer);clearInterval(audioTimer);await Promise.allSettled(sources.map(s=>s.stop()));await video?.close();await audio?.close();await publisher.disconnect();}
+  }finally{clearInterval(videoTimer);clearInterval(audioTimer);await Promise.allSettled(sources.map(s=>s.stop()));await video?.close();await audio?.close();await publisher.disconnect();await sdk.dispose();}
 });
