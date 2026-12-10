@@ -3,6 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import {useParams,useSearchParams} from 'next/navigation';
 import {Room,RoomEvent,Track,VideoQuality} from 'livekit-client';
 import {getLiveKitUrl} from '@/lib/livekit-url';
+import {startRoomSessionAuthorization} from '@/lib/room-session-authorization';
 import type {MultiviewScene} from '@/lib/multiview';
 import {uniqueMultiviewAudio} from '@/lib/multiview-media';
 import MultiviewMedia from '@/components/multiview/MultiviewMedia';
@@ -22,6 +23,8 @@ export default function MultiviewOutput(){
   const connection=new Room({adaptiveStream:false,dynacast:false});setRoom(connection);
   let stopped=false,latest:MultiviewScene|undefined,pollTimer:ReturnType<typeof setTimeout>|undefined,retryTimer:ReturnType<typeof setTimeout>|undefined,connecting=false,authorized=false;
   let token='',identity='';const controller=new AbortController();
+  let authorization:ReturnType<typeof startRoomSessionAuthorization>|undefined;
+  const stopAuthorization=()=>{if(authorization){token=authorization.token();authorization.stop();authorization=undefined;}};
   const headers={'x-castlink-view-access':access};
   const query=new URLSearchParams({studioId,room:roomName,sceneId});
   const select=()=>{
@@ -37,27 +40,28 @@ export default function MultiviewOutput(){
   const connect=async()=>{
    if(stopped||!authorized||connecting||connection.state!=='disconnected')return;
    connecting=true;
+   stopAuthorization();
    try{
     const q=new URLSearchParams({studioId,room:roomName,role:'output',...(identity?{identity}:{})});
     let response=await fetch('/api/token?'+q,{headers:{...headers,...(token?{authorization:`Bearer ${token}`}:{})},cache:'no-store',signal:controller.signal});
     if(response.status===401&&token){token='';identity='';q.delete('identity');response=await fetch('/api/token?'+q,{headers,cache:'no-store',signal:controller.signal});}
     if(!response.ok)throw Error('Не удалось подключить выход');const data=await response.json();if(stopped)return;
-    token=data.token;identity=data.identity;await connection.connect(getLiveKitUrl(),token,{autoSubscribe:false});if(stopped){void connection.disconnect();return;}select();
+    token=data.token;identity=data.identity;await connection.connect(getLiveKitUrl(),token,{autoSubscribe:false});if(stopped||!authorized){void connection.disconnect();return;}authorization=startRoomSessionAuthorization(connection,roomName,token,undefined,access);select();
    }catch{if(!stopped&&authorized)retryTimer=setTimeout(()=>void connect(),3000);}finally{connecting=false;}
   };
-  const disconnected=()=>{if(!stopped&&authorized){if(retryTimer)clearTimeout(retryTimer);retryTimer=setTimeout(()=>void connect(),1500);}};
+  const disconnected=()=>{stopAuthorization();if(!stopped&&authorized){if(retryTimer)clearTimeout(retryTimer);retryTimer=setTimeout(()=>void connect(),1500);}};
   connection.on(RoomEvent.TrackPublished,select).on(RoomEvent.ParticipantConnected,select).on(RoomEvent.Reconnected,select).on(RoomEvent.Disconnected,disconnected);
   const poll=async()=>{
    try{
     const response=await fetch('/api/multiview?'+query,{headers,cache:'no-store',signal:controller.signal});
-    if([401,403,404].includes(response.status)){authorized=false;latest=undefined;setScene(undefined);void connection.disconnect();document.title='CastLink — ссылка недоступна';return;}
+    if([401,403,404].includes(response.status)){authorized=false;latest=undefined;setScene(undefined);stopAuthorization();void connection.disconnect();document.title='CastLink — ссылка недоступна';return;}
     if(!response.ok)throw Error('scene unavailable');const data=await response.json();if(stopped)return;
     latest=data.scene;authorized=true;setScene(data.scene);document.title=`CastLink — ${data.scene.name}`;select();void connect();
    }catch{/* A temporary API failure does not tear down healthy media. */}
    finally{if(!stopped)pollTimer=setTimeout(()=>void poll(),2000);}
   };
   void poll();
-  return()=>{stopped=true;controller.abort();clearTimeout(pollTimer);clearTimeout(retryTimer);connection.off(RoomEvent.TrackPublished,select).off(RoomEvent.ParticipantConnected,select).off(RoomEvent.Reconnected,select).off(RoomEvent.Disconnected,disconnected);void connection.disconnect();};
+  return()=>{stopped=true;stopAuthorization();controller.abort();clearTimeout(pollTimer);clearTimeout(retryTimer);connection.off(RoomEvent.TrackPublished,select).off(RoomEvent.ParticipantConnected,select).off(RoomEvent.Reconnected,select).off(RoomEvent.Disconnected,disconnected);void connection.disconnect();};
  },[sceneId,studioId,roomName]);
  return <main className={styles.output} data-castlink-clean-output="multiview" onDoubleClick={()=>{void stage.current?.requestFullscreen().catch(()=>undefined);if(room)void room.startAudio().catch(()=>undefined);}}>
   <style>{'html,body {background:transparent!important;margin:0!important;overflow:hidden!important;} body{min-height:0!important;}'}</style>

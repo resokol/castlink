@@ -57,7 +57,7 @@ const settle=async()=>{for(let i=0;i<40;i++)await Promise.resolve();};
  assert.equal(out.video.framesEncoded,115);assert.equal(out.video.captureFrames,120);assert.equal(out.video.trackSid,'TR_local');
  assert.equal(incoming.video.framesDecoded,100);assert.equal(incoming.video.totalDecodeTime,0.2);
  assert.equal(incoming.video.captureFrames,null,'receiver must not claim local capture data');
- assert.equal(incoming.video.mediaTrackReadyState,'live');assert.equal(timers.length,1);
+ assert.equal(incoming.video.mediaTrackReadyState,'live');assert.equal(timers.length,2);
  assert.equal(incoming.video.requestedQuality,'high');
  assert.equal(incoming.video.receiverStreamState,'active');
  assert.equal(out.video.requestedQuality,undefined);

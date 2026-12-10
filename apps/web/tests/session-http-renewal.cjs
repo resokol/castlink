@@ -13,7 +13,7 @@ const settle=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
  assert.equal(bearer.sessionHttpBearer(source),fresh,'existing telemetry renewal must publish fresh HTTP control bearer');
  assert.equal(requests.filter(r=>r.url.startsWith('/api/token')).length,1,'sharing a renewal adds no token requests');
  assert.equal(requests.filter(r=>r.url==='/api/stats').length,1,'one original stats cycle is preserved');
- assert.equal(timers.size,1,'only the existing telemetry timer is scheduled');
+ assert.equal(timers.size,2,'JWT renewal must have its own lifecycle, independent of telemetry');
  assert.equal(active.state,'connected');assert.equal(active.listenerCount(sdk.RoomEvent.Reconnecting),1);
  active.state='disconnected';active.emit(sdk.RoomEvent.Disconnected);
  assert.equal(bearer.sessionHttpBearer(source),fresh,'terminal consumers retain fresh auth until telemetry lifecycle cleanup');

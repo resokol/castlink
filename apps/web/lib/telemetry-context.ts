@@ -19,5 +19,6 @@ export function telemetryContext(token: string, fallbackRoom: string) {
   const tokenRole = ["studio-panel","studio-moderator","guest","output","monitor"].includes(metadata.role)
     ? metadata.role as string : undefined;
   const expiresAt = typeof claims.exp === "number" && Number.isFinite(claims.exp) ? claims.exp * 1000 : null;
-  return { studioId, roomName, mediaRoom, tokenRole, expiresAt, moderatorPanel: metadata.panelMode === "moderator" };
+  const issuedAt = typeof claims.nbf === "number" && Number.isFinite(claims.nbf) ? claims.nbf * 1000 : typeof claims.iat === "number" && Number.isFinite(claims.iat) ? claims.iat * 1000 : null;
+  return { studioId, roomName, mediaRoom, tokenRole, expiresAt, issuedAt, moderatorPanel: metadata.panelMode === "moderator" };
 }

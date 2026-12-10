@@ -70,6 +70,21 @@ jobs:
           node apps/web/tests/server-event-journal.cjs
           node apps/web/tests/server-event-journal-ui.cjs
           node apps/web/tests/server-events-api.cjs
+      - name: Node2 session and Hybrid Output regression tests
+        if: startsWith(inputs.version, '1.0.14-node2.') && endsWith(inputs.version, '-p2p')
+        run: |
+          node apps/web/tests/room-session-authorization.cjs
+          node apps/web/tests/session-http-renewal.cjs
+          node apps/web/tests/guest-resume-renewal.cjs
+          node apps/web/tests/guest-device-control-client.cjs
+          node apps/web/tests/remote-pc-server.cjs
+          node apps/web/tests/hybrid-output-auth-renewal.cjs
+          node apps/web/tests/hybrid-output-route-auth.cjs
+          node apps/web/tests/hybrid-output-client.cjs
+          node apps/web/tests/hybrid-output-state.cjs
+          node apps/web/tests/hybrid-output-playback.cjs
+          node apps/web/tests/hybrid-mode-lifecycle.cjs
+          CHROME_PATH="$(command -v google-chrome)" CASTLINK_TEST_TRICKLE=1 node apps/web/tests/hybrid-media-peer.browser.mjs
       - name: Download and verify pinned reusable upstream sources
         run: |
           set -euo pipefail

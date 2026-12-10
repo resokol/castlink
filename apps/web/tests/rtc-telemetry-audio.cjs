@@ -23,7 +23,7 @@ const flush = async condition => {
   for (let step=0;step<40&&!condition();step++) await Promise.resolve();
   assert.ok(condition(),'expected telemetry step did not complete');
 };
-const imports = { './rtcp-peer-report':require('../lib/rtcp-peer-report.ts'), './browser-runtime-diagnostics': require('../lib/browser-runtime-diagnostics.ts'), './session-http-bearer': require('./load-typescript.cjs').load('../lib/session-http-bearer.ts'), './media-stats':statsModule.exports,'./telemetry-context':require('../lib/telemetry-context.ts'),
+const imports = { './room-session-authorization':{startRoomSessionAuthorization:(_room,_name,token)=>({ready:Promise.resolve(),token:()=>token,stop(){}})}, './transport-diagnostics':{cacheSfuStats(){}}, './rtcp-peer-report':require('../lib/rtcp-peer-report.ts'), './browser-runtime-diagnostics': require('../lib/browser-runtime-diagnostics.ts'), './session-http-bearer': require('./load-typescript.cjs').load('../lib/session-http-bearer.ts'), './media-stats':statsModule.exports,'./telemetry-context':require('../lib/telemetry-context.ts'),
   './audio-diagnostics':require('../lib/audio-diagnostics.ts'),'./video-diagnostics':require('../lib/video-diagnostics.ts'),'livekit-client':require('livekit-client') };
 const loaded = { exports:{} };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(require.resolve('../lib/rtc-telemetry.ts'),'utf8'),{
@@ -97,7 +97,7 @@ room.remoteParticipants.set('guest-one',participant);
  local.track.getSourceTrackSettings=()=>{throw Error('capture no longer available');};await tasks.shift().callback();
  sent=samples.at(-1).streams.find(s=>s.direction==='out');assert.equal(sent.audioTrack.capture.sampleRate,null,'failed settings read does not drop RTP diagnostics');
  room.localParticipant.trackPublications.clear();
- participant.trackPublications=new Map([['hung',hungAudio]]);
+ participant.trackPublications=new Map([['hung',publication('audio','new-hung',()=>new Promise(()=>{}))]]);
  const pending=tasks.shift().callback();await flush(()=>statsTimers.size===1);stop();const afterStop=samples.length;advance(600);await pending;
  assert.equal(samples.length,afterStop,'a pending stats read cannot send connected telemetry after teardown');
  assert.equal(samples.at(-1).state,'disconnected');assert.equal(tasks.length,0);

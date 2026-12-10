@@ -29,8 +29,9 @@ async function main(){
  const output=path.resolve(destination);
  await fs.mkdir(output,{recursive:false});
  const prefix='castlink-wsl-build-'+commit.slice(0,12),web=prefix+'-web',rootfs=prefix+'-rootfs',sources=prefix+'-sources';
+ const node2P2p=/^1\.0\.14-node2\.\d+-p2p$/.test(version)?'1':'0';
  const secret=process.env.CODEX_PROXY_CERT?['--secret','id=proxy_ca,src='+process.env.CODEX_PROXY_CERT]:[];
- await run(['build','--platform','linux/amd64','-f','Dockerfile.web',...secret,'--build-arg','CASTLINK_SOURCE_COMMIT='+commit,'--build-arg','STUDIOLINK_RELEASE='+version+'-'+commit.slice(0,12),'--build-arg','CASTLINK_PRODUCT_VERSION='+version,'--build-arg','CASTLINK_PRODUCT_BUILD_NUMBER='+version+'-'+commit.slice(0,12),'-t',web,'.']);
+ await run(['build','--platform','linux/amd64','-f','Dockerfile.web',...secret,'--build-arg','CASTLINK_SOURCE_COMMIT='+commit,'--build-arg','STUDIOLINK_RELEASE='+version+'-'+commit.slice(0,12),'--build-arg','CASTLINK_PRODUCT_VERSION='+version,'--build-arg','CASTLINK_PRODUCT_BUILD_NUMBER='+version+'-'+commit.slice(0,12),'--build-arg','NEXT_PUBLIC_CASTLINK_NODE2_P2P='+node2P2p,'-t',web,'.']);
  const base=['build','--platform','linux/amd64','-f','infrastructure/server-wsl/Dockerfile',...secret,'--build-arg','WEB_IMAGE='+web,'--build-arg','CASTLINK_SOURCE_COMMIT='+commit,'--build-arg','CASTLINK_VERSION='+version];
  await run([...base,'--target','rootfs','-t',rootfs,'.']);
  // Check the actual installed versions against the same retained APT indexes

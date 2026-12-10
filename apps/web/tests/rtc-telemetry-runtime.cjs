@@ -14,7 +14,7 @@ const settle=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
  const mediaProvider=()=>media;
  const r=room('studio-panel-main');stop=startRoomTelemetry(r,'one','malformed',{role:'studio-panel',clientId:'client-runtime-id',epoch:1},'',undefined,mediaProvider);await settle();
  assert.equal(provider,mediaProvider,'primary telemetry forwards a lazy source snapshot provider');assert.deepEqual(snapshots[0].runtime.media,media);
- assert.equal(started,1);assert.equal(snapshots[0].runtime.loopLagMs,9);assert.equal(timers.size,1,'RTC collection cadence remains unchanged');
+ assert.equal(started,1);assert.equal(snapshots[0].runtime.loopLagMs,9);assert.equal(timers.size,2,'RTC collection and authorization have independent timers');
  for(const name of [sdk.RoomEvent.Reconnecting,sdk.RoomEvent.SignalReconnecting,sdk.RoomEvent.Reconnected,sdk.RoomEvent.Disconnected])r.emit(name);
  assert.deepEqual(events,['reconnecting','signal-reconnecting','reconnected','disconnected']);
  stop();stop=undefined;assert.equal(stopped,1);assert.equal(snapshots.at(-1).runtime.maxLoopLagMs,12);assert.equal(snapshots.at(-1).state,'disconnected');assert.equal(timers.size,0);

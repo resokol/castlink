@@ -28,3 +28,15 @@ test('release builds refuse a claimed commit that differs from code or has dirty
   assert.throws(()=>verifyBuildSource(root,commit),/clean|dirty|input/i);
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+
+test('Node2.18 explicitly supports the exact installed .17 release and builds P2P only on the Node2 track',async()=>{
+ const exact='server-wsl-v1.0.14-node2.17-p2p-5981b8089586';
+ for(const file of ['../../infrastructure/server-wsl/Dockerfile','../package-server-wsl.mjs','../server-wsl-maintenance.py']){
+   assert.ok((await fs.readFile(new URL(file,import.meta.url),'utf8')).includes(exact),file+' must allow the verified .17 source');
+ }
+ const web=await fs.readFile(new URL('../../Dockerfile.web',import.meta.url),'utf8');
+ assert.match(web,/ARG NEXT_PUBLIC_CASTLINK_NODE2_P2P=0/);
+ assert.match(web,/ENV NEXT_PUBLIC_CASTLINK_NODE2_P2P=\$\{NEXT_PUBLIC_CASTLINK_NODE2_P2P\}/);
+ const builder=await fs.readFile(new URL('../build-server-wsl.mjs',import.meta.url),'utf8');
+ assert.match(builder,/NEXT_PUBLIC_CASTLINK_NODE2_P2P=/);
+});

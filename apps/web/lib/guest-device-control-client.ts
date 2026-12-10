@@ -21,7 +21,14 @@ export function watchGuestDeviceRequests(room: Room, options: {
     if (!valid()) { if (request) throw new Error("Запрос устройства уже устарел"); return; }
     const state = await options.state();
     if (!valid()) { if (request) throw new Error("Запрос устройства уже устарел"); return; }
-    const response = await fetch("/api/guest-device-control", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${sessionHttpBearer(options.token)}` }, signal: AbortSignal.timeout(5000), body: JSON.stringify({ action: "report", studioId: options.studioId, room: options.roomName, identity: options.identity, participantSid: sid, state, ...(request ? { requestId: request.id, outcome, ...(error ? { error } : {}) } : {}) }) });
+    const body = JSON.stringify({ action: "report", studioId: options.studioId, room: options.roomName, identity: options.identity, participantSid: sid, state, ...(request ? { requestId: request.id, outcome, ...(error ? { error } : {}) } : {}) });
+    const send = (bearer: string) => fetch("/api/guest-device-control", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, signal: AbortSignal.timeout(5000), body });
+    const bearer = sessionHttpBearer(options.token);
+    let response = await send(bearer);
+    const latest = sessionHttpBearer(options.token);
+    // A 401 precedes server-side application of the report; only retry it
+    // once when an accepted renewal actually replaced this session's bearer.
+    if (response.status === 401 && latest !== bearer && valid()) response = await send(latest);
     if (!response.ok) throw new Error("Не удалось подтвердить студии устройства кастера");
   };
   // Publication/device events can report during replacement. Sample fresh state

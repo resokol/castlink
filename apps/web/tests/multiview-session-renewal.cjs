@@ -1,0 +1,23 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),ts=require('typescript');
+const page=ts.createSourceFile('multiview.tsx',fs.readFileSync(__dirname+'/../app/multiview/[sceneId]/page.tsx','utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+const definitions=new Map();
+(function walk(n){if(ts.isVariableDeclaration(n)&&n.initializer)definitions.set(n.name.getText(page),n.initializer);ts.forEachChild(n,walk)})(page);
+const expression=name=>ts.transpileModule('('+definitions.get(name).getText(page)+')',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+(async()=>{
+ let starts=0,stops=0,headersSent=[],joined=[];
+ const connection={state:'disconnected',name:'room',async connect(_url,token){joined.push(token);this.state='connected'},async disconnect(){this.state='disconnected'}};
+ const ctx=vm.createContext({connection,authorized:true,connecting:false,stopped:false,token:'',identity:'',authorization:undefined,studioId:'studio',roomName:'room',access:'viewer-grant',headers:{'x-castlink-view-access':'viewer-grant'},URLSearchParams,controller:new AbortController(),getLiveKitUrl:()=> 'ws://fixture.invalid',select(){},setTimeout:()=>1,fetch:async(_url,options)=>{headersSent.push(options.headers.authorization);return{ok:true,json:async()=>({token:starts?'rejoined-token':'initial-token',identity:'output-one'})}},startRoomSessionAuthorization(_room,_name,source,_studio,access){assert.equal(access,'viewer-grant');starts++;return{token:()=>source==='initial-token'?'renewed-token':source,stop(){stops++}}}});
+ if(definitions.has('stopAuthorization'))ctx.stopAuthorization=vm.runInContext(expression('stopAuthorization'),ctx);
+ ctx.connect=vm.runInContext(expression('connect'),ctx);
+ await ctx.connect();
+ assert.equal(starts,1,'multiview must keep its own RTC token current');
+ assert.deepEqual(joined,['initial-token']);
+ connection.state='disconnected';
+ await ctx.connect();
+ assert.equal(headersSent[1],'Bearer renewed-token','rejoin must use the last accepted renewal for the same viewer');
+ assert.equal(stops,1,'old authorization lifecycle must stop before starting a new one');
+ assert.equal(starts,2);
+ assert.deepEqual(joined,['initial-token','rejoined-token']);
+ ctx.authorized=false;connection.state='disconnected';await ctx.connect();assert.equal(starts,2,'revoked view does not reconnect');
+ console.log('PASS multiview uses renewed bearer on same-viewer rejoin, releases previous lifecycle, requires current view authorization');
+})().catch(e=>{console.error(e);process.exitCode=1});

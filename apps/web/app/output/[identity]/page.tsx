@@ -12,6 +12,7 @@ import { createOutputTrackBindings } from "@/lib/output-track-bindings";
 
 import { getLiveKitUrl } from "@/lib/livekit-url";
 import { startRoomTelemetry } from "@/lib/rtc-telemetry";
+import { sessionHttpBearer } from "@/lib/session-http-bearer";
 
 import { useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
@@ -138,7 +139,7 @@ export default function OutputPage() {
       try {
         const response = await fetch(REMOTE_PC_ENDPOINT, {
           method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + sessionHttpBearer(token) },
           body: JSON.stringify({ purpose: REMOTE_PC_PURPOSE, action: "read", studioId, room: roomName }),
           cache: "no-store",
           credentials: "omit",

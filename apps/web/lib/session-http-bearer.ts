@@ -11,7 +11,7 @@ function claims(token: string): Claims | undefined {
     const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(part.padEnd(Math.ceil(part.length / 4) * 4, "=")), char => char.charCodeAt(0))));
     const metadata = JSON.parse(payload.metadata || "{}");
     if (typeof payload.sub !== "string" || typeof payload.video?.room !== "string" || typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) return;
-    return { scope: JSON.stringify([payload.iss, payload.sub, payload.video.room, metadata.studioId, metadata.role, metadata.clientId, metadata.epoch]), expiresAt: payload.exp };
+    return { scope: JSON.stringify([payload.iss, payload.sub, payload.video.room, metadata.studioId, metadata.role, metadata.clientId, metadata.epoch, metadata.roomChatAssociation, metadata.transferSessionId, metadata.outputTarget]), expiresAt: payload.exp };
   } catch { return; }
 }
 
@@ -20,7 +20,7 @@ export function sessionHttpBearer(source?: string): string {
   return source ? sessions.get(source)?.token ?? source : "";
 }
 
-/** Only a live telemetry owner may publish a successful server renewal. */
+/** Only a live session owner may publish a successful server renewal. */
 export function retainSessionHttpBearer(source: string) {
   let entry = sessions.get(source);
   const initial = claims(source);

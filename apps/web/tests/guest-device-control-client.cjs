@@ -39,5 +39,18 @@ const send=(request,sender)=>room.emit(sdk.RoomEvent.DataReceived,bytes(request)
  assert.equal(reports.length-before,1,'optional reports coalesce instead of queuing behind a stalled browser');
  watcher.report();await settle();assert.equal(reports.length-before,2,'periodic reporting resumes after enumeration');
  watcher.stop();assert.equal(timers.size,0);assert.equal(room.listenerCount(sdk.RoomEvent.DataReceived),0);
+ const {retainSessionHttpBearer}=require('../lib/session-http-bearer.ts');
+ const jwt=exp=>'header.'+Buffer.from(JSON.stringify({iss:'fixture',sub:'guest-one',exp,video:{room:'one'},metadata:JSON.stringify({studioId:'one',role:'guest'})})).toString('base64url')+'.signature';
+ const old=jwt(100),fresh=jwt(200),owner=retainSessionHttpBearer(old),sent=[],authErrors=[];
+ let retryWatcher;
+ try {
+  global.fetch=async(_url,options)=>{sent.push(options.headers.authorization);if(sent.length===1){assert.equal(owner.update(fresh,old),true);return{ok:false,status:401}}return{ok:true,status:200}};
+  retryWatcher=watchGuestDeviceRequests(room,{studioId:'one',roomName:'one',identity:'guest-one',token:old,state:async()=>state,apply:async()=>{throw Error('not a device command')},onRequest(){},onError:error=>authErrors.push(error)});
+  await settle();await settle();
+  assert.equal(sent.length,2,'retry a stale 401 only with an accepted newer credential');assert.ok(sent[0]==='Bearer '+old&&sent[1]==='Bearer '+fresh);
+  assert.deepEqual(authErrors,[],'a resolved token-rotation race must not display a device failure');
+  sent.length=0;global.fetch=async(_url,options)=>{sent.push(options.headers.authorization);return{ok:false,status:403}};
+  retryWatcher.report();await settle();assert.equal(sent.length,1,'explicit denial must not be retried');assert.equal(authErrors.length,1);
+ }finally{retryWatcher?.stop();owner.release();}
  console.log('PASS: explicit accept/decline only, spoof/replay/SID rejected, expiry/disconnect clear prompt, invalidated mutation retains lock until settled, no stale success ACK, ACK-sampling expiry visible, serialized fresh reports and lifecycle cleanup');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>Date.now=originalNow);
