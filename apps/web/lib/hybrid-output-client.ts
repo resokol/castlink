@@ -49,6 +49,7 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
   if(!hybridExperimentEnabled(location.hostname))return Object.assign(()=>{},{reject:()=>{}});
   const abort=new AbortController(),peers=new Map<string,{peer:HybridMediaPeer;accepted:boolean;tracks:DirectMediaTracks;sourceSid:string;outputSid:string;localIce:RTCIceCandidateInit[];sentIce:number;remoteIce:number;descriptionSent:boolean}>(),seen=new Set<string>();
   let timer:ReturnType<typeof setTimeout>|undefined,lastConfirmed=0,lastDiagnostic=0,denials=0;
+  let blockedAuthority:{bearer:string;sid:string}|undefined;
   const request=(body:Record<string,unknown>)=>hybridOutputRequest(room,scope,guestIdentity(),body,abort.signal);
   const close=(id:string,reason?:DirectMediaReason,reportFailure=true)=>{const s=peers.get(id);if(!s)return;peers.delete(id);const detail=reason?(s.peer.failureDetail||s.peer.describeFailure()):undefined;s.peer.close();if(role!=="guest")clearDirectStats(room,guestIdentity());if(role==="output")onStream?.();if(reason&&reportFailure&&!abort.signal.aborted)void hybridOutputRequest(room,scope,guestIdentity(),{action:"failure",id,reason,detail}).catch(()=>{});if(role==="studio"&&!abort.signal.aborted)onMonitor?.(guestIdentity(),"fallback",undefined,reason);if(role==="guest"&&s.outputSid===room.remoteParticipants.get("studio-panel-main")?.sid)onMonitor?.("studio-panel-main","fallback",undefined,reason);};
   const clear=(reason?:DirectMediaReason,reportFailure=true)=>{for(const id of peers.keys())close(id,reason,reportFailure);};
@@ -56,8 +57,13 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
 
   async function poll(){
     let delay=1000;
+    const attempted={bearer:sessionHttpBearer(scope.token()),sid:room.localParticipant.sid};
     try{
       if(!allowed()||!guestIdentity()){clear();return;}
+      if(blockedAuthority){
+        if(blockedAuthority.bearer===attempted.bearer&&blockedAuthority.sid===attempted.sid)return;
+        blockedAuthority=undefined;denials=0;
+      }
       let diagnostic:TransportSnapshot|undefined;
       if(role==="output"&&diagnostics&&Date.now()-lastDiagnostic>=1800){lastDiagnostic=Date.now();try{diagnostic=diagnostics();}catch{}}
       const data=await request({action:"poll",...(diagnostic?{diagnostic}:{})});if(!allowed())return;lastConfirmed=Date.now();denials=0;
@@ -128,6 +134,12 @@ export function startHybridOutputClient(room:Room,scope:HybridOutputScope,role:"
         // Fail closed now and avoid multiplying a global authorization rejection
         // into one failure POST per peer. Recheck with bounded backoff.
         delay=Math.min(30000,1000*2**Math.min(++denials,5));
+        if(denials>=3&&(error.status===401||["authority","role","origin"].includes(error.reason||""))){
+          // Do not keep hitting the server with the same refused credential.
+          // A locally observed accepted renewal or new live SID permits a
+          // fresh request, which still undergoes all server-side checks.
+          blockedAuthority=attempted;delay=1000;
+        }
         clear("signal-auth",false);if(role==="studio")onMonitor?.(guestIdentity(),"fallback",undefined,"signal-auth");
       }else if(Date.now()-lastConfirmed>=6000&&peers.size){
         clear("signal-http");if(role==="studio")onMonitor?.(guestIdentity(),"fallback",undefined,"signal-http");

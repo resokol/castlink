@@ -27,6 +27,14 @@ const settle=async()=>{for(let i=0;i<30;i++)await Promise.resolve()};
   stop=startHybridOutputClient(room,scope,'guest',()=> 'guest-one',()=>true);await settle();
   assert.equal(timers.size,1);let [id,next]=[...timers][0];assert.ok(next.ms>=2000,'authority denial must back off');
   timers.delete(id);next.fn();await settle();assert.equal(timers.size,1);next=[...timers.values()][0];assert.ok(next.ms>=4000,'consecutive denial must increase backoff');
+  let current=[...timers][0];timers.delete(current[0]);current[1].fn();await settle();
+  const requestsAfterThree=calls.length;
+  current=[...timers][0];timers.delete(current[0]);current[1].fn();await settle();
+  assert.equal(calls.length,requestsAfterThree,'persistent denial must wait locally for a changed credential, not repeat HTTP forever');
+  const newer=jwt(300);assert.equal(owner.update(newer,fresh),true);global.fetch=async(_url,options)=>{calls.push(options.headers.authorization);return Response.json({sessions:[]})};
+  current=[...timers][0];timers.delete(current[0]);current[1].fn();await settle();
+  assert.equal(calls.length,requestsAfterThree+1,'accepted renewed bearer resumes polling without replacing the RTC session');
+  assert.ok(calls.at(-1)==='Bearer '+newer);
   stop();stop=undefined;assert.equal(timers.size,0);
   console.log('PASS Hybrid Output same-session refreshed bearer, no retry of genuine denial, bounded denial backoff');
  }finally{stop?.();owner.release();Object.assign(global,saved)}

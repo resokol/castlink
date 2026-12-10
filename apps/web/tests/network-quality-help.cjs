@@ -53,7 +53,7 @@ const rate = (receiver, trackSid, kbps, participant = outputGuest.identity) => (
 const rates = [rate("obs", "cam-new", 3210), rate("vmix", "cam-new", 2840), rate("obs", "mic", 0),
   rate("other", "cam-old", 666), rate("another", "mic", 999, "guest-other")];
 const output = renderOutput(rates).replace(/[\u00a0\u202f ]/g, "");
-assert.match(output, /2840–3210кбит\/с/);
+assert.match(output, /2,84–3,21Мбит\/с/);
 assert.match(output, />0кбит\/с</);
 assert.doesNotMatch(output, /4000кбит|128кбит|666кбит|999кбит/);
 assert.doesNotMatch(renderOutput([], Date.now()), /кбит\/с/);
