@@ -1,6 +1,7 @@
 //! Opt-in subscriber for the existing CastLink slot output contract.
 //! No publication, camera/microphone capture, or server configuration changes.
 use crate::{Frame, SlotBuffer};
+use crate::recovery::{binding_action, stale_reconnecting_video, BindingAction, JoinRetry, RejoinBudget, Transport};
 use futures_util::StreamExt;
 use livekit::prelude::*;
 use livekit::webrtc::{
@@ -479,7 +480,7 @@ impl Binding {
         rotation: u16,
         source: Source,
         buffer: &SharedBuffer,
-    ) {
+    ) -> bool {
         let ids: Vec<_> = desired.iter().map(|p| p.sid()).collect();
         // Track replacements are local to one media kind. A camera mute or
         // reader ending must not flush the microphone's PCM queue.
@@ -530,17 +531,19 @@ impl Binding {
             matches!(p.source(), TrackSource::Camera | TrackSource::Screenshare) && !p.is_muted()
         });
         let mut restart = false;
+        let mut exhausted = false;
         if let Ok(mut b) = buffer.lock() {
             b.status.expects_video = expects;
             b.owner_rotation = rotation;
             let stalled = source == Source::Camera
                 && expects
-                && self.readers.values().any(|r| r.video)
                 && b.last_video.elapsed() > Duration::from_secs(8);
             if self.camera_recovery.should_restart(b.status.video_frames, stalled) {
                 b.status.reader_restarts += 1;
                 b.clear_video();
                 restart = true;
+            } else if stalled {
+                exhausted = true;
             }
         }
         if restart {
@@ -548,7 +551,9 @@ impl Binding {
         }
         for p in desired {
             let id = p.sid();
-            if !self.publications.contains_key(&id) {
+            // A full SDK reconnect can recreate a publication with the same SID.
+            // Its desired-subscription state is independent of the previous handle.
+            if !self.publications.contains_key(&id) || !p.is_desired() {
                 p.set_subscribed(true);
                 if p.simulcasted() && p.kind() == TrackKind::Video {
                     p.set_video_quality(livekit::track::VideoQuality::High);
@@ -650,6 +655,7 @@ impl Binding {
                 },
             );
         }
+        exhausted
     }
 }
 
@@ -672,6 +678,8 @@ pub async fn receive(
     let mut snapshot_unavailable = false;
     let mut last_revision = None;
     let mut active_room = String::new();
+    let mut join_retry = JoinRetry::default();
+    let mut rejoin_budget = RejoinBudget::default();
     // HTTP latency never blocks room event handling or decoder tasks.
     let link = Arc::new(link);
     let polling_link = link.clone();
@@ -717,7 +725,7 @@ pub async fn receive(
                         if active_room!=next.room{
                             binding.clear(&buffer);accepted=None;
                             if let Some(old)=room.take(){let _=old.close().await;}
-                            events=None;active_room=next.room;last_revision=None;
+                            events=None;active_room=next.room;last_revision=None;join_retry.reset();rejoin_budget.reset();
                         }
                         if last_revision.is_some_and(|old|old>next.snapshot.revision){continue;}
                         last_revision=Some(next.snapshot.revision);
@@ -727,11 +735,11 @@ pub async fn receive(
                             // room for an assignment change; other slots are independent.
                             binding.clear(&buffer);
                             if let Some(old)=room.take(){let _=old.close().await;}
-                            events=None;
+                            events=None;rejoin_budget.reset();
                         }
                         let assigned=next.snapshot.phase=="assigned"&&next.snapshot.target.is_some();
                         accepted=Some(next.snapshot);
-                        if assigned&&room.as_ref().map_or(true,|r|r.connection_state()==ConnectionState::Disconnected){
+                        if assigned&&join_retry.ready(Instant::now())&&room.as_ref().map_or(true,|r|r.connection_state()==ConnectionState::Disconnected){
                             binding.clear(&buffer);
                             if let Ok(mut b)=buffer.lock(){b.status.phase=ReceiverPhase::Connecting;}
                             if let Some(old)=room.take(){let _=old.close().await;}
@@ -742,8 +750,8 @@ pub async fn receive(
                             let joined=tokio::select!{r=Room::connect(&link.livekit,&next.token,options)=>r,_=stop.changed()=>break Ok(())};
                             if let Ok((new,rx))=joined{
                                 if new.name()!=active_room{let _=new.close().await;break Err(ReceiverError::Response);}
-                                room=Some(new);events=Some(rx);
-                            }
+                                room=Some(new);events=Some(rx);join_retry.reset();
+                            }else{join_retry.failed(Instant::now());}
                         }
                     }
                 }
@@ -751,25 +759,66 @@ pub async fn receive(
             _=inspect.tick()=>{},
             _=async {match events.as_mut(){Some(rx)=>{let _=rx.recv().await;},None=>std::future::pending::<()>().await}}=>{}
         }
-        let connected = room
-            .as_ref()
-            .is_some_and(|r| r.connection_state() == ConnectionState::Connected);
+        let transport = match room.as_ref().map(|r| r.connection_state()) {
+            Some(ConnectionState::Connected) => Transport::Connected,
+            Some(ConnectionState::Reconnecting) => Transport::Reconnecting,
+            _ => Transport::Disconnected,
+        };
+        let connected = transport == Transport::Connected;
+        let authorized = !snapshot_unavailable && accepted.as_ref()
+            .is_some_and(|s| s.phase == "assigned" && s.target.is_some());
         if let Ok(mut b) = buffer.lock() {
             b.status.connected = connected;
         }
-        if connected {
-            let (desired, rotation, assignment) = match (&room, &accepted) {
-                (Some(r), Some(s)) => selected(r, s, &link.studio),
-                _ => (vec![], 0, None),
-            };
-            binding.reconcile(desired, rotation, link.source, &buffer);
-            if let Ok(mut b) = buffer.lock() {
-                b.assignment = assignment;
+        match binding_action(authorized, transport) {
+            BindingAction::Reconcile => {
+                let (desired, rotation, assignment) = match (&room, &accepted) {
+                    (Some(r), Some(s)) => selected(r, s, &link.studio),
+                    _ => (vec![], 0, None),
+                };
+                let exhausted = binding.reconcile(desired, rotation, link.source, &buffer);
+                let received = if let Ok(mut b) = buffer.lock() {
+                    b.assignment = assignment;
+                    b.status.video_frames
+                } else { 0 };
+                if rejoin_budget.allow(received, exhausted) {
+                    // A running reader may be unusable even after two local repairs.
+                    // Retire this slot's room first; the next authorized snapshot
+                    // supplies the join token. Never overlap live rooms of one identity.
+                    binding.clear(&buffer);
+                    if let Some(old) = room.take() {
+                        let closed = old.close().await.is_ok()
+                            || old.connection_state() == ConnectionState::Disconnected;
+                        if closed {
+                            events = None;
+                            join_retry.reset();
+                        } else {
+                            room = Some(old);
+                        }
+                    }
+                }
             }
-        } else if !binding.publications.is_empty() {
-            binding.clear(&buffer);
+            BindingAction::Retain => {
+                // The SDK owns signal/ICE resume. Do not destroy its still-valid
+                // readers. Never replay an arbitrarily old image during an outage;
+                // clear only the cached pixel buffer, not its reader epoch.
+                if let Ok(mut b) = buffer.lock() {
+                    if stale_reconnecting_video(transport, b.last_video.elapsed()) {
+                        b.slot.clear_video();
+                        b.status.width = 0;
+                        b.status.height = 0;
+                    }
+                }
+            }
+            BindingAction::Clear => {
+                if !binding.publications.is_empty() || !binding.readers.is_empty() {
+                    binding.clear(&buffer);
+                }
+            }
         }
+        let connected = room.as_ref().is_some_and(|r| r.connection_state() == ConnectionState::Connected);
         if let Ok(mut b) = buffer.lock() {
+            b.status.connected = connected;
             if !connected {
                 b.assignment = None;
             }
@@ -1000,6 +1049,8 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
         let fixture_body = body.clone();
+        let status_code = Arc::new(std::sync::atomic::AtomicU16::new(200));
+        let fixture_status = status_code.clone();
         let fixture_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopped = fixture_stop.clone();
         let fixture = std::thread::spawn(move || {
@@ -1010,7 +1061,8 @@ mod tests {
                         let mut req = [0; 4096];
                         let _ = stream.read(&mut req);
                         let body = fixture_body.lock().unwrap().clone();
-                        let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+                        let code = fixture_status.load(std::sync::atomic::Ordering::Relaxed);
+                        let _=write!(stream,"HTTP/1.1 {} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",code,body.len(),body);
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(10)),
                 }
@@ -1020,7 +1072,7 @@ mod tests {
         // The public parser always requires same-origin HTTPS/WSS.
         let link = SlotLink {
             api: Url::parse(&format!("http://{addr}/api/caster-slot-output")).unwrap(),
-            livekit: endpoint.into(),
+            livekit: std::env::var("CASTLINK_LOCAL_RECEIVER_ENDPOINT").unwrap_or_else(|_| endpoint.into()),
             access: "fixture".into(),
             studio: "studio-default".into(),
             source: Source::Camera,
@@ -1169,6 +1221,68 @@ mod tests {
         .await;
         if srt_enabled {
             tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+        if let Ok(block_file) = std::env::var("CASTLINK_LOCAL_SIGNAL_BLOCK_FILE") {
+            // The fixture controls only a local TCP signaling relay, not RTP or
+            // the publisher. Each outage keeps valid assignment polling active.
+            assert!(media.is_ok(), "require a healthy source before outage matrix");
+            for seconds in [1, 3, 10, 30] {
+                let before = buffer.lock().unwrap().status.video_frames;
+                std::fs::write(&block_file, b"blocked").unwrap();
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                let during = buffer.lock().unwrap().status.video_frames;
+                std::fs::remove_file(&block_file).unwrap();
+                let started = Instant::now();
+                let result = tokio::time::timeout(Duration::from_secs(25), async {
+                    loop {
+                        let b = buffer.lock().unwrap().status;
+                        if b.phase == ReceiverPhase::Source && b.video_frames >= during + 10 { break; }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }).await;
+                if result.is_err() {
+                    eprintln!("signal outage {seconds}s: before={before}, during={during}, status={:?}", buffer.lock().unwrap().status);
+                }
+                result.expect("RTC signal must recover without manual restart");
+                println!("local signaling outage {seconds}s: {} decoded frames during outage; restored in {}ms", during - before, started.elapsed().as_millis());
+            }
+        }
+        // Real local RTC transport: simulated temporary HTTP service failures
+        // must not preserve an unverified assignment, and the receiver must
+        // recover by itself after a successful snapshot. Keep the native sink
+        // fixture tests short; the long outage matrix runs in the receiver test.
+        if !ndi_enabled && !srt_enabled && !omt_enabled {
+            use std::sync::atomic::Ordering;
+            for seconds in [1, 3, 10, 30] {
+                status_code.store(503, Ordering::Relaxed);
+                tokio::time::timeout(Duration::from_secs(12), async {
+                    loop {
+                        let cleared = {
+                            let mut b = buffer.lock().unwrap();
+                            b.status.phase == ReceiverPhase::Unavailable
+                                && b.slot.video_for_tick().is_none()
+                        };
+                        if cleared { break; }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }).await.expect("temporary snapshot failure must clear stale video");
+                let paused = buffer.lock().unwrap().status;
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                let during = buffer.lock().unwrap().status;
+                assert_eq!(paused.video_frames, during.video_frames);
+                assert_eq!(paused.audio_samples, during.audio_samples);
+                status_code.store(200, Ordering::Relaxed);
+                let started = Instant::now();
+                tokio::time::timeout(Duration::from_secs(20), async {
+                    loop {
+                        let b = buffer.lock().unwrap().status;
+                        if b.phase == ReceiverPhase::Source && b.video_frames >= during.video_frames + 10
+                            && b.audio_samples >= during.audio_samples + 24000 { break; }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }).await.expect("authorized output must resume without manual reload");
+                println!("local HTTP outage {seconds}s: verified media recovery in {}ms", started.elapsed().as_millis());
+            }
         }
         let before = buffer.lock().unwrap().status;
         *body.lock().unwrap() = make_body(2, false);

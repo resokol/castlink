@@ -289,3 +289,6 @@ pub mod srt;
 
 #[cfg(feature = "omt-output")]
 pub mod omt;
+
+#[cfg(any(feature = "livekit-receiver", test))]
+mod recovery;

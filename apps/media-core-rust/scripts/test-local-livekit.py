@@ -11,6 +11,9 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import socketserver
+import select
+import threading
 import subprocess
 import tempfile
 import time
@@ -37,6 +40,35 @@ def token(key, secret, identity, publish):
     return body + "." + b64(hmac.new(secret.encode(), body.encode(), hashlib.sha256).digest())
 
 
+class SignalProxy(socketserver.ThreadingTCPServer):
+    """Loopback-only relay for the receiver's WebSocket. RTP remains direct."""
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, blocked):
+        self.blocked = blocked
+        super().__init__(("127.0.0.1", 0), SignalProxyHandler)
+
+
+class SignalProxyHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        if self.server.blocked.exists():
+            return
+        with socket.create_connection(("127.0.0.1", 17880), timeout=2) as upstream:
+            self.request.settimeout(2)
+            while not self.server.blocked.exists():
+                readable, _, _ = select.select([self.request, upstream], [], [], 0.05)
+                for src in readable:
+                    try:
+                        data = src.recv(65536)
+                        if not data:
+                            return
+                        dst = upstream if src is self.request else self.request
+                        dst.sendall(data)
+                    except OSError:
+                        return
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path, help="Path to the test LiveKit server executable")
@@ -44,7 +76,10 @@ def main():
     outputs.add_argument("--ndi-fixture", action="store_true", help="Route decoded frames into the native test ABI (Linux)")
     outputs.add_argument("--omt-fixture", action="store_true", help="Route decoded frames into the native OMT C ABI fixture (Linux)")
     outputs.add_argument("--srt", action="store_true", help="Route decoded frames to an isolated real encrypted SRT receiver")
+    parser.add_argument("--signal-outages", action="store_true", help="Interrupt only the receiver loopback signaling relay; no production routes")
     args = parser.parse_args()
+    if args.signal_outages and (args.ndi_fixture or args.omt_fixture or args.srt):
+        parser.error("--signal-outages must run independently of sink fixtures")
     server = args.server.resolve(strict=True)
     features = "livekit-receiver" + (",ndi-output" if args.ndi_fixture else ",srt-output" if args.srt else ",omt-output" if args.omt_fixture else "")
     # Compile before starting short-lived tokens or an SRT listener.
@@ -69,6 +104,7 @@ def main():
                 stdout=log, stderr=subprocess.STDOUT,
             )
             srt_receiver = None
+            proxy = None
             try:
                 for _ in range(100):
                     if process.poll() is not None:
@@ -87,6 +123,12 @@ def main():
                 # This subprocess only uses the loopback fixture and cached Cargo dependencies.
                 env.update(HTTP_PROXY="", http_proxy="", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
                            CARGO_NET_OFFLINE="true")
+                if args.signal_outages:
+                    blocked = Path(directory) / "signal-blocked"
+                    proxy = SignalProxy(blocked)
+                    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+                    env.update(CASTLINK_LOCAL_RECEIVER_ENDPOINT=f"ws://127.0.0.1:{proxy.server_address[1]}",
+                               CASTLINK_LOCAL_SIGNAL_BLOCK_FILE=str(blocked))
                 if args.ndi_fixture:
                     library = Path(directory) / "libndi.so.6"
                     ndi_log = Path(directory) / "ndi-calls.log"
@@ -153,6 +195,9 @@ def main():
                     assert max(pixels,default=0)>100,"no decoded caster image in SRT"
                     print("Real LiveKit → Rust → encrypted SRT: H.264 640x360 30 FPS, AAC stereo 48 kHz, decoded non-black video and non-silent audio")
             finally:
+                if proxy is not None:
+                    proxy.shutdown()
+                    proxy.server_close()
                 if srt_receiver is not None and srt_receiver.poll() is None:
                     srt_receiver.kill()
                     srt_receiver.wait()
