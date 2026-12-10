@@ -227,6 +227,10 @@ def fetch(item, cache):
                     temporary.unlink(missing_ok=True)
                     raise
             if attempt == 2:
+                # URLs and checksums come from the checked-in public manifest.
+                # Retain the failing artifact identity in CI instead of an
+                # anonymous urllib HTTP status from a worker thread.
+                print('Pinned source fetch failed: ' + item['path'] + ' ' + item['url'] + ' (' + str(error) + ')', flush=True)
                 raise
             time.sleep(attempt + 1)
 
