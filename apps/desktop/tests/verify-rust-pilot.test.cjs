@@ -1,12 +1,12 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
-const {verifyPilot}=require('../scripts/verify-rust-pilot.cjs');
+const {verifyPilot,verifyPilotAssets}=require('../scripts/verify-rust-pilot.cjs');
 test('Rust pilot manifest, checksum and staged native worker are independently verified',t=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rust-pilot-verify-'));
   t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
-  const sourceCommit='a'.repeat(40),version='1.0.0-vmix.3.rust.4';
-  const manifest={sourceCommit,version,track:'rust-pilot',rustMedia:true,vmixPilotBuild:true,updateChecks:true,manualUpdate:true,protocolRegistration:false,serverSetup:false};
+  const sourceCommit='a'.repeat(40),version='1.0.0-vmix.3.rust.5';
+  const manifest={sourceCommit,version,tag:'rust-pilot-v'+version+'-'+sourceCommit.slice(0,12),track:'rust-pilot',rustMedia:true,vmixPilotBuild:true,updateChecks:true,manualUpdate:true,protocolRegistration:false,serverSetup:false};
   const portable='CastLink-Rust-Media-Pilot-'+version+'-'+sourceCommit.slice(0,12)+'-Windows-x64.exe';
   const installer='CastLink-Rust-Media-Pilot-'+version+'-'+sourceCommit.slice(0,12)+'-setup.exe';
   const binary=path.join(directory,'win-unpacked','resources','vmix','castlink-media-core.exe');
@@ -16,6 +16,7 @@ test('Rust pilot manifest, checksum and staged native worker are independently v
   fs.writeFileSync(path.join(directory,'SHA256SUMS'),[portable,installer,'manifest.json'].map(name=>crypto.createHash('sha256').update(fs.readFileSync(path.join(directory,name))).digest('hex')+'  '+name).join('\n'));
   const probe=file=>{assert.equal(file,binary);return {protocol:1,modes:['ndi','srt','omt']};};
   assert.equal(verifyPilot(directory,sourceCommit,probe).portable,portable);
+  assert.equal(verifyPilotAssets(directory,sourceCommit).assets.length,4);
   assert.throws(()=>verifyPilot(directory,'b'.repeat(40),probe));
   assert.throws(()=>verifyPilot(directory,sourceCommit,()=>({protocol:2,modes:[]})));
   fs.appendFileSync(path.join(directory,portable),'corrupt');

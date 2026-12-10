@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
 const {resolveTrack}=require('../../../scripts/release-track.cjs');
-const RUST_PILOT_SUFFIX='-vmix.3.rust.4';
+const RUST_PILOT_SUFFIX='-vmix.3.rust.5';
 function isPackageFile(file){return /^(src\/[a-z][a-z0-9-]*\.cjs|ui\/[a-z][a-z0-9-]*\.(html|css|js)|assets\/castlink-icon\.(svg|ico))$/.test(file);}
 function artifactNames(version,commit){const prefix=`CastLink-Client-${version}-${commit.slice(0,12)}`;return {unified:`CastLink-${version}-${commit.slice(0,12)}-Windows.exe`,portable:prefix+'-win-x64.${ext}',installer:prefix+'-setup.exe'};}
 function stagePackage(root,destination,sourceCommit,{vmixOutputs=false,vmixPilotBuild=false,rustMedia=false}={}){

@@ -1,8 +1,13 @@
 name: Windows Rust media pilot
 on:
   push:
-    branches: [desktop/rust-media, desktop/rust-media-stability-17, desktop/rust-media-resilience-20261210]
+    branches: [desktop/rust-media, desktop/rust-media-stability-17]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish verified Rust pilot to its separate update channel
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -76,3 +81,24 @@ jobs:
             ${{ steps.artifacts.outputs.artifactDirectory }}/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/desktop/rust-media-resilience-20261210'
+    needs: pilot
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: CastLink-Rust-Pilot-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-pilot
+      - name: Publish only the independently verified Rust pilot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node apps/desktop/scripts/publish-rust-pilot.cjs "$RUNNER_TEMP/rust-pilot"
