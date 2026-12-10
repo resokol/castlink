@@ -88,17 +88,17 @@ jobs:
       - name: Download and verify pinned reusable upstream sources
         run: |
           set -euo pipefail
-          CASTLINK_REUSE_ARCHIVE="$RUNNER_TEMP/castlink-upstream-sources-1.0.2.tar.gz"
+          CASTLINK_REUSE_ARCHIVE="$RUNNER_TEMP/castlink-upstream-sources-1.0.12.tar.gz"
           curl --fail --location --proto '=https' --proto-redir '=https' \
-            --connect-timeout 20 --max-time 1800 --retry 3 --max-filesize 1448015378 \
+            --connect-timeout 20 --max-time 1800 --retry 3 --max-filesize 1336197104 \
             --output "$CASTLINK_REUSE_ARCHIVE" \
-            'https://github.com/resokol/castlink/releases/download/linux-v1.0.2-78327495ead0/CastLink-ThirdParty-Sources.tar.gz'
-          test "$(stat -c %s "$CASTLINK_REUSE_ARCHIVE")" -eq 1448015378
-          printf '%s  %s\n' 'e755e7abeb183f144ed7486ffb9dcf04fc076bf17910d54e6ecdedc609d1f25c' "$CASTLINK_REUSE_ARCHIVE" | sha256sum --check --strict
+            'https://github.com/resokol/castlink/releases/download/server-wsl-v1.0.12-af092db44bcd/CastLink-ThirdParty-Sources.tar.gz'
+          test "$(stat -c %s "$CASTLINK_REUSE_ARCHIVE")" -eq 1336197104
+          printf '%s  %s\n' 'f453f5e63f868dfbc3fce43f3edc4befb4cf43d87f586b78d9f32910eee6fb93' "$CASTLINK_REUSE_ARCHIVE" | sha256sum --check --strict
       - name: Build candidate rootfs and exact corresponding-source package
         env:
           CASTLINK_BUILD_VERSION: ${{ inputs.version }}
-          CASTLINK_WSL_UPSTREAM_SOURCE_ARCHIVE: ${{ runner.temp }}/castlink-upstream-sources-1.0.2.tar.gz
+          CASTLINK_WSL_UPSTREAM_SOURCE_ARCHIVE: ${{ runner.temp }}/castlink-upstream-sources-1.0.12.tar.gz
         run: node scripts/build-server-wsl.mjs "$RUNNER_TEMP/server-wsl" "$GITHUB_SHA" "$CASTLINK_BUILD_VERSION"
       - uses: actions/upload-artifact@v7.0.2
         with:
