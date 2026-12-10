@@ -31,10 +31,10 @@ function publish(directory,commit){
   assert.equal(process.env.GITHUB_EVENT_NAME,'workflow_dispatch');
   const verified=verifyPilotAssets(directory,commit);
   assert.equal(verified.version,'1.0.5-vmix.3.rust.5');
-  const gh=(args)=>execFileSync('gh',args,{encoding:'utf8',stdio:['ignore','pipe','inherit'],timeout:20*60*1000});
+  const gh=(args)=>execFileSync('gh',args,{encoding:'utf8',stdio:['ignore','pipe','inherit'],timeout:20*60*1000,maxBuffer:16*1024*1024});
   const api=(...args)=>JSON.parse(gh(['api',...args]));
   // Read all release pages; never replace or overwrite an existing release.
-  const releases=()=>api(`repos/${REPOSITORY}/releases?per_page=100`,'--paginate','--slurp').flat();
+  const releases=()=>gh(['api',`repos/${REPOSITORY}/releases?per_page=100`,'--paginate','--jq',`.[] | select(.tag_name==${JSON.stringify(verified.tag)})`]).trim().split('\n').filter(Boolean).map(JSON.parse);
   assert.ok(!releases().some(r=>r.tag_name===verified.tag),'Release already exists; refusing to modify it');
   const ref='refs/tags/'+verified.tag;
   const exact=api(`repos/${REPOSITORY}/git/matching-refs/tags/${verified.tag}`).filter(r=>r.ref===ref);
@@ -58,4 +58,6 @@ function publish(directory,commit){
   console.log(JSON.stringify({releaseUrl:release.html_url,...verified}));
 }
 module.exports={assertReleaseRecord};
-if(require.main===module){try{publish(process.argv[2],process.env.GITHUB_SHA);}catch(error){console.error(error.message);process.exitCode=1;}}
+if(require.main===module){try{const original=process.argv[3];
+  if(original)assert.equal(original,'d77c56710c4d6e130218c758afaf01182e25b307','Only the original verified .5 artifact may be recovered');
+  publish(process.argv[2],original||process.env.GITHUB_SHA);}catch(error){console.error(error.message);process.exitCode=1;}}

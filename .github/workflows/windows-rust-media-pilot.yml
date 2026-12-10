@@ -8,6 +8,10 @@ on:
         description: Publish verified Rust pilot to its separate update channel
         type: boolean
         default: false
+      recover_verified_d77c567:
+        description: Publish the exact previously verified .5 artifact (run 48631302776)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -15,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pilot:
-    if: github.ref == 'refs/heads/desktop/rust-media' || github.ref == 'refs/heads/desktop/rust-media-stability-17' || github.ref == 'refs/heads/desktop/rust-media-resilience-20261210'
+    if: (!inputs.recover_verified_d77c567) && (github.ref == 'refs/heads/desktop/rust-media' || github.ref == 'refs/heads/desktop/rust-media-stability-17' || github.ref == 'refs/heads/desktop/rust-media-resilience-20261210')
     runs-on: windows-2025
     timeout-minutes: 75
     defaults:
@@ -82,7 +86,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/desktop/rust-media-resilience-20261210'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.recover_verified_d77c567 && github.ref == 'refs/heads/desktop/rust-media-resilience-20261210'
     needs: pilot
     runs-on: ubuntu-latest
     permissions:
@@ -102,3 +106,45 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node apps/desktop/scripts/publish-rust-pilot.cjs "$RUNNER_TEMP/rust-pilot"
+  publish-recovered:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.recover_verified_d77c567 && github.ref == 'refs/heads/desktop/rust-media-resilience-20261210'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Verify original successful Windows job and exact artifact receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/resokol/castlink/actions/runs/48631302776 --jq '{head_sha,status,event}' > "$RUNNER_TEMP/original-run.json"
+          gh api repos/resokol/castlink/actions/runs/48631302776/jobs --jq '.jobs[] | select(.id==149455675117) | {name,id,conclusion}' > "$RUNNER_TEMP/verified-job.json"
+          gh api repos/resokol/castlink/actions/artifacts/16449303520 --jq '{id,name,size_in_bytes,digest,expired,workflow_run}' > "$RUNNER_TEMP/verified-artifact.json"
+          node - <<'JS'
+          const fs=require('node:fs'),assert=require('node:assert/strict'),path=require('node:path');
+          const read=name=>JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP,name),'utf8'));
+          const sha='d77c56710c4d6e130218c758afaf01182e25b307',run=read('original-run.json'),job=read('verified-job.json'),artifact=read('verified-artifact.json');
+          assert.equal(run.head_sha,sha);assert.equal(run.status,'completed');assert.equal(run.event,'workflow_dispatch');
+          assert.equal(job.id,149455675117);assert.equal(job.name,'pilot');assert.equal(job.conclusion,'success');
+          assert.equal(artifact.id,16449303520);assert.equal(artifact.name,'CastLink-Rust-Pilot-'+sha);assert.equal(artifact.size_in_bytes,272700620);
+          assert.equal(artifact.digest,'sha256:27b971090062f9b19f203326df930a506ffc2ac27cc2e489f550f2b4fec12d7c');
+          assert.equal(artifact.expired,false);assert.equal(artifact.workflow_run.id,48631302776);assert.equal(artifact.workflow_run.head_sha,sha);
+          console.log('Exact verified Windows artifact receipt PASS');
+          JS
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48631302776
+          name: CastLink-Rust-Pilot-d77c56710c4d6e130218c758afaf01182e25b307
+          path: ${{ runner.temp }}/rust-pilot
+      - name: Publish original verified artifact without rebuilding or changing its source identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node apps/desktop/scripts/publish-rust-pilot.cjs "$RUNNER_TEMP/rust-pilot" d77c56710c4d6e130218c758afaf01182e25b307
