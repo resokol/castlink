@@ -21,7 +21,14 @@ if [[ ${1:-} == --remove ]]; then
 fi
 [[ $# == 0 ]] || die "неизвестный параметр $1"
 [[ $(uname -sm) == 'Linux x86_64' ]] || die 'нужен Linux x86-64'
-[[ ! -e $DIR ]] || die "каталог $DIR уже есть. Перезаписывать его не буду. Содержимое: $(ls -A "$DIR" | tr '\n' ' ')"
+AGAIN=
+if [[ -e $DIR ]]; then
+  # Свою же установку (в том числе с прежним адресом) перенастраиваем, пароли и данные сохраняем.
+  grep -qs "image: $IMAGE" "$DIR/compose.yaml" && [[ -s $DIR/data/rooms.json && -s $DIR/passwords.txt ]] ||
+    die "каталог $DIR уже есть. Перезаписывать его не буду. Содержимое: $(ls -A "$DIR" | tr '\n' ' ')"
+  AGAIN=1; say 'Тестовая сборка уже стоит: обновляю настройки, пароли и данные сохраняю'
+  (cd "$DIR"; docker compose down >/dev/null 2>&1) || die 'не удалось остановить прежний запуск'
+fi
 (( $(df -Pm /opt | awk 'NR==2{print $4}') > 3000 )) || die 'нужно не меньше 3 ГБ свободного места'
 command -v curl >/dev/null || die 'нет curl'
 command -v ss >/dev/null || die 'нет программы ss. Выполните: apt-get install -y iproute2'
@@ -39,10 +46,10 @@ fi
 IP=${PUBLIC_IP:-}
 [[ $IP ]] || IP=$(curl -4fsS -m 10 https://api.ipify.org || curl -4fsS -m 10 https://ifconfig.me/ip || true)
 [[ $IP =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'не удалось узнать внешний IPv4. Запустите: sudo PUBLIC_IP=адрес bash '"$SELF"
-DOMAIN=${DOMAIN:-${IP//./-}.sslip.io}
+DOMAIN=${DOMAIN:-$IP}
 [[ $DOMAIN =~ ^[A-Za-z0-9.-]+\.[A-Za-z0-9-]+$ ]] || die 'неверный DOMAIN'
 DOMAIN=${DOMAIN,,}
-if [[ ! ${TEST_TLS:-} ]]; then
+if [[ $DOMAIN != "$IP" && ! ${TEST_TLS:-} ]]; then
   got=$(getent ahostsv4 "$DOMAIN" | awk 'NR==1{print $1}' || true)
   [[ $got == "$IP" ]] || die "адрес $DOMAIN указывает на «${got:-ничего}», а сервер на $IP. Исправьте запись DNS"
 fi
@@ -64,6 +71,7 @@ say 'Собираю CastLink, это пара минут'
 docker build -q -t "$IMAGE" "$TMP/context" >/dev/null
 docker pull -q caddy:2 >/dev/null
 
+if [[ ! $AGAIN ]]; then
 STUDIO=$(random); CREATE=$(random)
 mkdir -p "$DIR/data"
 printf '%s\n%s\n' "$STUDIO" "$CREATE" | docker run --rm -i --network none "$IMAGE" node -e '
@@ -72,9 +80,29 @@ const [studio,create]=require("fs").readFileSync(0,"utf8").trim().split("\n").ma
 console.log(JSON.stringify({rooms:[],studio,create}))' >"$DIR/data/rooms.json"
 chown -R 1000:1000 "$DIR/data"
 printf 'Адрес: https://%s\nПароль студии: %s\nПароль создания комнат: %s\n' "$DOMAIN" "$STUDIO" "$CREATE" >"$DIR/passwords.txt"
+else
+  sed -i "s|^Адрес: .*|Адрес: https://$DOMAIN|" "$DIR/passwords.txt"
+fi
+# Сертификат на IP у Let's Encrypt короткий (профиль shortlived), Caddy продлевает его сам.
+# Если его не выдали, временно работает собственный сертификат, браузер предупредит.
+global= tls=
+if [[ $DOMAIN == "$IP" ]]; then
+  global="{
+	default_sni $IP
+}"
+  tls="tls {
+		issuer acme ${TEST_ACME:-} {
+			profile shortlived
+			${TEST_ACME:+trusted_roots /etc/caddy/test-ca.pem}
+		}
+		issuer internal
+	}"
+fi
+[[ ! ${TEST_TLS:-} ]] || tls='tls internal'
 cat >"$DIR/Caddyfile" <<C
+$global
 $DOMAIN {
-	${TEST_TLS:+tls internal}
+	$tls
 	@control path /control/*
 	respond @control 404
 	reverse_proxy 127.0.0.1:3417
@@ -101,7 +129,7 @@ services:
     image: caddy:2
     network_mode: host
     restart: unless-stopped
-    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "certs:/data"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "certs:/data"${TEST_ACME:+, "/tmp/pebble/ca.pem:/etc/caddy/test-ca.pem:ro"}]
 volumes: {certs: {}}
 C
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
@@ -112,8 +140,12 @@ cd "$DIR"
 docker compose up -d >/dev/null 2>&1 || docker compose up -d
 wait_for "http://127.0.0.1:3417/api/version" 60 || { docker compose logs --tail 30 web; die 'CastLink не запустился, пришлите вывод выше'; }
 say 'CastLink запущен, жду сертификат HTTPS'
-if wait_for "https://$DOMAIN/api/version" 120; then
+if wait_for "https://$DOMAIN/api/version" 60; then
   echo; echo 'ГОТОВО. Тестовая сборка с интервью работает.'
+elif INSECURE=1 wait_for "https://$DOMAIN/api/version" 15; then
+  docker compose logs --no-log-prefix proxy 2>&1 | grep '"level":"error"' | tail -3 || true
+  echo; echo 'ГОТОВО, но настоящий сертификат пока не выдан. Обычно закрыт порт 80 или 443 у хостера.'
+  echo 'Сейчас браузер покажет предупреждение: нажмите «Дополнительно» и «Перейти на сайт». Ссылка в vMix может не открыться.'
 else
   docker compose logs --tail 15 proxy
   echo; echo 'CastLink запущен, но HTTPS пока не открылся. Проверьте, что у хостера открыты порты 80 и 443. Caddy повторяет попытки сам.'
@@ -123,7 +155,7 @@ echo; echo "Пароли сохранены в $DIR/passwords.txt"
 echo "У хостера должны быть открыты порты: 80 и 443 TCP, $MEDIA TCP и UDP. Без $MEDIA не будет звука и видео."
 }
 random(){ set +o pipefail; LC_ALL=C tr -dc 'a-hjkmnp-z2-9' </dev/urandom | head -c 14; set -o pipefail; }
-wait_for(){ local i; for ((i=0;i<$2;i++)); do curl -fsS -m 5 ${TEST_TLS:+-k --resolve "$DOMAIN:443:127.0.0.1"} --noproxy '*' "$1" >/dev/null 2>&1 && return; sleep 1; done; return 1; }
+wait_for(){ local i; for ((i=0;i<$2;i++)); do curl -fsS -m 5 ${INSECURE:+-k} ${TEST_ACME:+--cacert /tmp/pebble/root.pem} ${TEST_TLS:+-k --resolve "$DOMAIN:443:127.0.0.1"} --noproxy '*' "$1" >/dev/null 2>&1 && return; sleep 1; done; return 1; }
 docker_install(){
   . /etc/os-release
   [[ $ID == ubuntu || $ID == debian ]] || die "Docker не установлен. Поставьте Docker и Compose для ${PRETTY_NAME:-этой системы} и повторите"
