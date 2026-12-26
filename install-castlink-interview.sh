@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # CastLink Lite: тестовая сборка с интервью (4044eea). Установка с нуля на отдельный VPS.
 #   sudo bash install-castlink-interview.sh            установить
+#   sudo bash install-castlink-interview.sh --replace  убрать старый CastLink и установить
 #   sudo bash install-castlink-interview.sh --remove   остановить (данные остаются)
 # Свой домен: sudo DOMAIN=test.example.ru bash install-castlink-interview.sh
 set -euo pipefail
@@ -19,12 +20,13 @@ if [[ ${1:-} == --remove ]]; then
   [[ -f $DIR/compose.yaml ]] || die "в $DIR ничего не установлено"
   cd "$DIR"; docker compose down; say "Остановлено. Данные остались в $DIR/data"; exit
 fi
+REPLACE=; [[ ${1:-} != --replace ]] || { REPLACE=1; shift; }
 [[ $# == 0 ]] || die "неизвестный параметр $1"
 [[ $(uname -sm) == 'Linux x86_64' ]] || die 'нужен Linux x86-64'
 AGAIN=
-if [[ -e $DIR ]]; then
+if [[ -e $DIR ]] && ! { [[ $REPLACE ]] && ! ours; }; then
   # Свою же установку (в том числе с прежним адресом) перенастраиваем, пароли и данные сохраняем.
-  grep -qs "image: $IMAGE" "$DIR/compose.yaml" && [[ -s $DIR/data/rooms.json && -s $DIR/passwords.txt ]] ||
+  ours ||
     die "каталог $DIR уже есть. Перезаписывать его не буду. Содержимое: $(ls -A "$DIR" | tr '\n' ' ')"
   AGAIN=1; say 'Тестовая сборка уже стоит: обновляю настройки, пароли и данные сохраняю'
   (cd "$DIR"; docker compose down >/dev/null 2>&1) || die 'не удалось остановить прежний запуск'
@@ -34,8 +36,8 @@ command -v curl >/dev/null || die 'нет curl'
 command -v ss >/dev/null || die 'нет программы ss. Выполните: apt-get install -y iproute2'
 
 # Чужие службы не трогаем: если порт занят, показываем кем.
-busy=$(ss -Hlntup | awk -v m=$MEDIA '{n=split($5,a,":"); p=a[n]; if(($1=="tcp"&&(p==80||p==443||p==3400||p==3417||p==m))||($1=="udp"&&p==m)) print "  "$1" "$5" "$7}')
-if [[ $busy ]]; then
+busy=$(ports | sed 's/^/  /')
+if [[ $busy && ! $REPLACE ]]; then
   echo 'Заняты нужные порты:'; echo "$busy"
   if command -v docker >/dev/null; then echo 'Контейнеры:'; docker ps --format '  {{.Names}} | {{.Image}} | {{.Status}}' || true
     echo 'Проекты Compose:'; docker compose ls 2>/dev/null | sed 's/^/  /' || true; fi
@@ -70,7 +72,12 @@ docker info >/dev/null 2>&1 || die 'Docker не запускается: systemct
 say 'Собираю CastLink, это пара минут'
 docker build -q -t "$IMAGE" "$TMP/context" >/dev/null
 docker pull -q caddy:2 >/dev/null
+# Временный собственный сертификат убираем в сторону, чтобы Caddy сразу запросил настоящий.
+if docker volume inspect castlink-mediasoup_certs >/dev/null 2>&1; then
+  docker run --rm --network none -v castlink-mediasoup_certs:/data caddy:2 sh -c 'cd /data/caddy/certificates/local 2>/dev/null && mv "$PWD" "/data/old-local-$(date +%s)"' || true
+fi
 
+[[ ! $REPLACE ]] || remove_old
 if [[ ! $AGAIN ]]; then
 STUDIO=$(random); CREATE=$(random)
 mkdir -p "$DIR/data"
@@ -95,7 +102,9 @@ if [[ $DOMAIN == "$IP" ]]; then
 			profile shortlived
 			${TEST_ACME:+trusted_roots /etc/caddy/test-ca.pem}
 		}
-		issuer internal
+		issuer internal {
+			lifetime 1h
+		}
 	}"
 fi
 [[ ! ${TEST_TLS:-} ]] || tls='tls internal'
@@ -152,8 +161,43 @@ else
 fi
 echo; cat "$DIR/passwords.txt"
 echo; echo "Пароли сохранены в $DIR/passwords.txt"
+[[ ! ${OLD:-} ]] || echo "Старое на всякий случай лежит в $OLD"
 echo "У хостера должны быть открыты порты: 80 и 443 TCP, $MEDIA TCP и UDP. Без $MEDIA не будет звука и видео."
 }
+ours(){ grep -qs "image: $IMAGE" "$DIR/compose.yaml" && [[ -s $DIR/data/rooms.json && -s $DIR/passwords.txt ]]; }
+ports(){ ss -Hlntup | awk -v m=$MEDIA '{n=split($5,a,":"); p=a[n]; if(($1=="tcp"&&(p==80||p==443||p==3400||p==3417||p==m))||($1=="udp"&&p==m)) print $1" "$5" "$7}'; }
+# Старый CastLink и то, что держит его порты. Контейнеры удаляются, тома Docker остаются,
+# папки переносятся в $OLD, службы systemd выключаются. Остальное на сервере не трогаем.
+remove_old(){
+  local id info unit pid d p cg
+  OLD=/var/backups/castlink-old-$(date +%Y%m%d-%H%M%S); mkdir -p "$OLD"
+  say 'Убираю старую установку'
+  for unit in $(systemctl list-unit-files --type=service --no-legend 2>/dev/null | awk '{print $1}' | grep -iE '^(castlink|studiolink)[^@]*\.service$' || true); do stop_unit "$unit"; done
+  for id in $(docker ps -aq --no-trunc); do
+    info=$(docker inspect -f '{{.Name}} {{.Config.Image}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id")
+    [[ ! ${info,,} =~ castlink|studiolink ]] || drop "$id"
+  done
+  for p in 80 443 3400 3417 $MEDIA; do for id in $(docker ps -q --no-trunc --filter "publish=$p"); do drop "$id"; done; done
+  for pid in $(ports | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u); do
+    [[ -r /proc/$pid/cgroup ]] || continue
+    cg=$(cat "/proc/$pid/cgroup" 2>/dev/null || true)
+    id=$(grep -oE '[0-9a-f]{64}' <<<"$cg" | head -1 || true)
+    if [[ $id ]] && docker inspect "$id" >/dev/null 2>&1; then drop "$id"; continue; fi
+    unit=$(grep -oE '[^/]+\.service' <<<"$cg" | tail -1 || true)
+    case $unit in
+      ''|ssh.service|sshd.service|docker.service|containerd.service|cron.service|user@*|systemd-*) say "Останавливаю процесс $(cat "/proc/$pid/comm" 2>/dev/null)"; kill "$pid" 2>/dev/null || true ;;
+      *) stop_unit "$unit" ;;
+    esac
+  done
+  for d in /opt/castlink* /opt/CastLink* /opt/studiolink*; do
+    [[ -d $d && ! ( $AGAIN && $d == "$DIR" ) ]] || continue
+    mv "$d" "$OLD/"; say "Папка $d перенесена в $OLD"
+  done
+  for p in 1 2 3 4 5 6 7 8 9 10; do [[ $(ports) ]] || return 0; sleep 1; done
+  ports; die "порты всё ещё заняты. Старые папки лежат в $OLD. Пришлите этот вывод"
+}
+drop(){ docker inspect "$1" >>"$OLD/containers.json" 2>/dev/null || return 0; say "Удаляю контейнер $(docker inspect -f '{{.Name}}' "$1" | tr -d /)"; docker update --restart=no "$1" >/dev/null 2>&1 || true; docker stop -t 10 "$1" >/dev/null 2>&1 || true; docker rm -f "$1" >/dev/null; }
+stop_unit(){ say "Выключаю службу $1"; echo "$1" >>"$OLD/services.txt"; systemctl disable --now "$1" >/dev/null 2>&1 || systemctl stop "$1" || true; }
 random(){ set +o pipefail; LC_ALL=C tr -dc 'a-hjkmnp-z2-9' </dev/urandom | head -c 14; set -o pipefail; }
 wait_for(){ local i; for ((i=0;i<$2;i++)); do curl -fsS -m 5 ${INSECURE:+-k} ${TEST_ACME:+--cacert /tmp/pebble/root.pem} ${TEST_TLS:+-k --resolve "$DOMAIN:443:127.0.0.1"} --noproxy '*' "$1" >/dev/null 2>&1 && return; sleep 1; done; return 1; }
 docker_install(){
